@@ -6,11 +6,13 @@ from zoneinfo import ZoneInfo
 
 JST = ZoneInfo("Asia/Tokyo")
 
-def compare_osaka(data, base_date):
+def compare_osaka(data, base_date, expected_trading_date):
     if not isinstance(data, dict):
         raise ValueError("invalid input")
-    if data.get("trading_date") != base_date.isoformat():
+    if data.get("evaluation_base_date") != base_date.isoformat():
         raise ValueError("base date mismatch")
+    if expected_trading_date <= base_date or data.get("trading_date") != expected_trading_date.isoformat():
+        raise ValueError("trading date mismatch")
     if not isinstance(data.get("source"), str) or not data["source"].strip():
         raise ValueError("source required")
     month = data.get("contract_month")
