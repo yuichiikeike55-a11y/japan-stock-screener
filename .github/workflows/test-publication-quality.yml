@@ -1,0 +1,33 @@
+name: Test publication quality
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile screener.py scripts/export_stock_json.py validate_screening_output.py
+      - run: python -m unittest test_publication_gate
+      - name: Verify provisional export against committed ranking
+        run: |
+          export BASE_DATE=$(python -c "import json; print(json.load(open('output/strategy_hits_provisional_latest.json'))['base_date'])")
+          STOCK_EXPORT_MODE=provisional python scripts/export_stock_json.py
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          data = json.loads(Path('output/strategy_hits_provisional_latest.json').read_text())
+          for row in data['results']:
+              assert json.loads(Path(f"output/stocks_provisional/{row['code']}.json").read_text()) == row
+          PY
+          git diff --exit-code -- output/stocks output/strategy_hits_latest.json
+      - name: Reject wrong base date
+        run: |
+          if BASE_DATE=1900-01-01 STOCK_EXPORT_MODE=provisional python scripts/export_stock_json.py; then
+            exit 1
+          fi
