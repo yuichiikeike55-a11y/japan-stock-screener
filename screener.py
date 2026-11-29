@@ -3312,9 +3312,9 @@ def score_market_condition_15(
     地合い評価：15点満点
 
     日本市場内部：9点
-      25MA上回り率  3点
+      25MA上回り率  4点
       25MA上向き率  3点
-      値上がり率    3点
+      値上がり率    2点
 
     CME日経225先物：6点
 
@@ -3473,17 +3473,13 @@ def score_market_condition_15(
             return 1
         return 0
 
-    above_score = score_three(
-        above_ratio, 65, 50, 40
-    )
+    above_score = 4 if above_ratio >= 70 else 3 if above_ratio >= 65 else 2 if above_ratio >= 50 else 1 if above_ratio >= 40 else 0
 
     up_score = score_three(
         up_ratio, 65, 50, 40
     )
 
-    advancing_score = score_three(
-        advancing_ratio, 60, 50, 40
-    )
+    advancing_score = 2 if advancing_ratio >= 60 else 1 if advancing_ratio >= 50 else 0
 
     internal_score = (
         above_score + up_score + advancing_score
