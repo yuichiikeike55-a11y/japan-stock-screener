@@ -13,7 +13,8 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m py_compile screener.py scripts/export_stock_json.py validate_screening_output.py
-      - run: python -m unittest test_publication_gate
+      - run: pip install pandas numpy
+      - run: python -m unittest test_publication_gate test_market_stale_regression
       - name: Verify provisional export against committed ranking
         run: |
           export BASE_DATE=$(python -c "import json; print(json.load(open('output/strategy_hits_provisional_latest.json'))['base_date'])")
