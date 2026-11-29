@@ -337,6 +337,7 @@ jobs:
         continue-on-error: true
         env:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
+          SCREENER_RUN_MODE: ${{ steps.date.outputs.run_mode }}
           SCREENER_MARKET_UPDATE_FAILED: ${{ (steps.market_update.outcome != 'success' || steps.market_validation.outcome != 'success') && '1' || '0' }}
         run: python screener.py
 
