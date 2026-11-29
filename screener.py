@@ -3524,6 +3524,9 @@ def score_market_condition_15(
     # 4. 正式市場JSON確認
     # --------------------------------------------------------
 
+    if os.getenv("SCREENER_RUN_MODE") == "evening":
+        return stopped("market_intentionally_skipped_evening", internal=internal)
+
     if os.getenv("SCREENER_MARKET_UPDATE_FAILED") == "1":
         return stopped(
             "market_update_or_validation_failed",
@@ -5387,7 +5390,7 @@ def main():
             final_eval.get(
                 "final_score"
             ),
-            "/100",
+            f"/{final_eval.get('max_score', 100)}",
             "rank:",
             final_eval.get(
                 "final_rank"
