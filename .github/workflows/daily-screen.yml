@@ -707,7 +707,8 @@ jobs:
               path = Path(f"output/stocks_provisional/{stock['code']}.json")
               if json.loads(path.read_text()) != stock:
                   raise SystemExit('STOP: provisional stock mismatch')
-              subprocess.run(['git', 'add', '--', str(path)], check=True)
+          if Path('output/stocks_provisional').exists():
+              subprocess.run(['git', 'add', '-A', '--', 'output/stocks_provisional'], check=True)
           PY
 
           if [[ -f output/sector_indices_provisional_latest.json ]]; then
