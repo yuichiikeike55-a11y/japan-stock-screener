@@ -449,7 +449,8 @@ jobs:
 
 
       - name: Commit validated results
-        if: steps.publication.outcome == 'success' && steps.stock_export.outcome == 'success'
+        id: official_publish
+        if: github.ref == 'refs/heads/main' && steps.publication.outcome == 'success' && steps.stock_export.outcome == 'success'
         shell: bash
         env:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
@@ -587,9 +588,11 @@ jobs:
 
 
       - name: Publish provisional screening results
+        id: provisional_publish
         if: >-
           ${{
             always() &&
+            github.ref == 'refs/heads/main' &&
             steps.screening_validation.outcome != 'success' &&
             steps.provisional_validation.outcome == 'success'
           }}
@@ -677,3 +680,32 @@ jobs:
 
           echo "[PROVISIONAL RESULTS PUBLISHED] ${BASE_DATE}"
 
+
+      - name: Report final publication status
+        if: always()
+        env:
+          REF: ${{ github.ref }}
+          READY: ${{ steps.publication.outcome }}
+          EXPORT: ${{ steps.stock_export.outcome }}
+          OFFICIAL: ${{ steps.official_publish.outcome }}
+          PROVISIONAL: ${{ steps.provisional_publish.outcome }}
+          PROVISIONAL_VALIDATION: ${{ steps.provisional_validation.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF" != "refs/heads/main" ]]; then
+            if [[ "$READY" == "success" && "$EXPORT" == "success" ]]; then
+              echo "[TEST PASSED] Official output validated; no push"
+            elif [[ "$PROVISIONAL_VALIDATION" == "success" ]]; then
+              echo "[TEST PASSED] Provisional output validated; no push"
+            else
+              echo "[TEST FAILED] No validated output"
+              exit 1
+            fi
+          elif [[ "$OFFICIAL" == "success" ]]; then
+            echo "[PUBLICATION SUCCESS] official"
+          elif [[ "$PROVISIONAL" == "success" ]]; then
+            echo "[PUBLICATION SUCCESS] provisional"
+          else
+            echo "[PUBLICATION FAILED] No successful publication"
+            exit 1
+          fi
