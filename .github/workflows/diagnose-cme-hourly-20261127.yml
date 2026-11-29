@@ -1,0 +1,126 @@
+name: Diagnose CME Hourly Data
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pandas numpy yfinance exchange-calendars
+
+      - name: Diagnose CME hourly timestamps
+        env:
+          BASE_DATE: "2026-11-27"
+        run: |
+          python - <<'PY'
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+
+          import pandas as pd
+
+          from market_data.providers import fetch_yfinance
+          from market_data_runner import (
+              get_dates,
+              comparison_cutoffs,
+          )
+
+          JST = ZoneInfo("Asia/Tokyo")
+
+          base_date, cutoff = get_dates()
+
+          current_cutoff, previous_cutoff = (
+              comparison_cutoffs(cutoff)
+          )
+
+          print("[CME DIAGNOSTIC START]")
+          print("NOW_JST:", datetime.now(JST))
+          print("BASE_DATE:", base_date)
+          print("CURRENT_CUTOFF:", current_cutoff)
+          print("PREVIOUS_CUTOFF:", previous_cutoff)
+
+          hourly = fetch_yfinance("NKD=F")
+
+          print("ROWS:", len(hourly))
+          print("INDEX_TIMEZONE:", hourly.index.tz)
+          print("COLUMNS:", hourly.columns.tolist())
+
+          if hourly.index.tz is None:
+              raise RuntimeError("Timezone missing")
+
+          hourly.index = hourly.index.tz_convert(JST)
+          hourly = hourly.sort_index()
+          hourly = hourly.dropna(subset=["Close"])
+
+          if hourly.empty:
+              raise RuntimeError("No valid Close data")
+
+          print("FIRST_BAR:", hourly.index[0])
+          print("LAST_BAR:", hourly.index[-1])
+
+          completed = (
+              hourly.index + pd.Timedelta(hours=1)
+          )
+
+          for label, target in (
+              ("CURRENT", current_cutoff),
+              ("PREVIOUS", previous_cutoff),
+          ):
+              bars = hourly.loc[completed <= target]
+
+              print(f"[{label} COMPARISON]")
+              print("CUTOFF:", target)
+
+              if bars.empty:
+                  print("NO COMPLETED BARS")
+                  continue
+
+              start = bars.index[-1]
+              end = start + pd.Timedelta(hours=1)
+
+              gap = (
+                  target - end
+              ).total_seconds() / 60
+
+              print("BAR_START:", start)
+              print("BAR_END:", end)
+              print("CLOSE:", bars.iloc[-1]["Close"])
+              print("GAP_MINUTES:", gap)
+              print("WITHIN_60_MINUTES:", 0 <= gap <= 60)
+
+          print("[RECENT HOURLY BARS]")
+
+          recent = hourly.loc[
+              hourly.index >= pd.Timestamp(
+                  "2026-11-25",
+                  tz=JST,
+              ),
+              ["Close"],
+          ].copy()
+
+          recent["completed_jst"] = (
+              recent.index + pd.Timedelta(hours=1)
+          )
+
+          print(recent.to_string())
+
+          print("[CME DIAGNOSTIC COMPLETE]")
+          PY
