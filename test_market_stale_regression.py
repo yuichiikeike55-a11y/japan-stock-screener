@@ -36,3 +36,11 @@ class TestStaleMarket(unittest.TestCase):
                 result = score(metrics, path)
                 self.assertIsNone(result["market_score"])
                 self.assertEqual(result["stop_reason"], "market_data_base_date_mismatch")
+
+    def test_approved_internal_thresholds(self):
+        for ratio, expected in [(39,(0,0,0)),(40,(1,1,0)),(50,(2,2,1)),(60,(2,2,2)),(65,(3,3,2)),(70,(4,3,2)),(100,(4,3,2))]:
+            metrics = pd.DataFrame(dict(close=[110]*ratio+[90]*(100-ratio), previous_close=[100]*100, ma25=[100]*100, ma25_direction=["up"]*ratio+["down"]*(100-ratio), base_date=["2026-11-27"]*100))
+            with self.subTest(ratio=ratio), patch.dict(os.environ, SCREENER_RUN_MODE="evening"):
+                result = score(metrics)
+                breakdown = result["market_score_breakdown"]
+                self.assertEqual(tuple(breakdown[k] for k in ("above_ma25","ma25_up","advancing")), expected)
