@@ -219,7 +219,27 @@ jobs:
         continue-on-error: true
         env:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
-        run: python market_reference_diagnostic.py          
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          path = Path("output/market_data_reference_latest.json")
+          if not path.is_file():
+              print("[REFERENCE SKIPPED] No reference JSON")
+          else:
+              data = json.loads(path.read_text(encoding="utf-8"))
+              if data.get("base_date") != os.environ["BASE_DATE"]:
+                  print("[REFERENCE SKIPPED] Reference base date mismatch")
+              else:
+                  subprocess.run(
+                      [sys.executable, "market_reference_diagnostic.py"],
+                      check=True,
+                  )
+          PY
       - name: Update 18 sector indices
         id: sector_update
         continue-on-error: true
@@ -294,6 +314,7 @@ jobs:
         continue-on-error: true
         env:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
+          SCREENER_MARKET_UPDATE_FAILED: ${{ (steps.market_update.outcome != 'success' || steps.market_validation.outcome != 'success') && '1' || '0' }}
         run: python screener.py
 
 

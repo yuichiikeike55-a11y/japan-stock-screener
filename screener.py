@@ -3524,6 +3524,12 @@ def score_market_condition_15(
     # 4. 正式市場JSON確認
     # --------------------------------------------------------
 
+    if os.getenv("SCREENER_MARKET_UPDATE_FAILED") == "1":
+        return stopped(
+            "market_update_or_validation_failed",
+            internal=internal,
+        )
+
     if market_data_path is None:
         market_data_path = OUTPUT_DIR / "market_data.json"
 
