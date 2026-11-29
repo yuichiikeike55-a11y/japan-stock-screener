@@ -19,7 +19,7 @@ def main():
     RANKING = Path("output/strategy_hits_provisional_latest.json") if mode == "provisional" else globals()["RANKING"]
     STOCK_DIR = Path("output/stocks_provisional") if mode == "provisional" else globals()["STOCK_DIR"]
     if not RANKING.is_file():
-        stop("正式ランキングJSONがありません")
+        stop(f"{mode} ランキングJSONがありません")
 
     data = json.loads(RANKING.read_text(encoding="utf-8"))
     base_date = data.get("base_date")
@@ -31,17 +31,17 @@ def main():
 
     expected = os.getenv("BASE_DATE")
     if expected and expected != base_date:
-        stop("指定基準日と正式ランキングが不一致です")
+        stop(f"指定基準日と {mode} ランキングが不一致です")
 
     if (
         data.get("publication_status") != mode
         or data.get("evaluation_status") != mode
         or data.get("official_publication_allowed") is not (mode == "official")
     ):
-        stop("正式公開データではありません")
+        stop(f"{mode} 公開条件が不一致です")
 
     results = data.get("results")
-    if not isinstance(results, list) or not results:
+    if not isinstance(results, list) or (mode == "official" and not results):
         stop("銘柄データがありません")
 
     if data.get("unique_stock_count") != len(results):
@@ -99,6 +99,11 @@ def main():
             encoding="utf-8",
         )
         os.replace(temporary, path)
+
+    if mode == "provisional":
+        for path in STOCK_DIR.glob("*.json"):
+            if re.fullmatch(r"\d{4}", path.stem) and path.stem not in output:
+                path.unlink()
 
     print(
         f"[STOCK JSON EXPORTED] "
