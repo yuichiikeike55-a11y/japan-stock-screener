@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-29T05:01:07.893900+00:00",
+  "generated_at": "2026-11-29T06:05:45.101806+00:00",
   "base_date": "2026-11-27",
   "strategy_count": 4,
   "unique_stock_count": 9,
@@ -132,7 +132,7 @@
         "market_score": null,
         "market_condition": null,
         "evaluation_status": "stopped",
-        "stop_reason": "market_data_base_date_mismatch",
+        "stop_reason": "market_update_or_validation_failed",
         "market_internal_score": 2,
         "market_internal": {
           "above_ma25_ratio": 35.83,
@@ -158,9 +158,7 @@
           "internal": 2,
           "futures": null,
           "cme_futures": null
-        },
-        "expected_base_date": "2026-11-27",
-        "actual_base_date": "2026-11-25"
+        }
       },
       "volume_supply_evaluation": {
         "volume_supply_score": 4,
@@ -228,12 +226,12 @@
         "sector_excluded": false,
         "sector_exclusion_reason": null,
         "market_excluded": true,
-        "market_exclusion_reason": "market_data_base_date_mismatch",
+        "market_exclusion_reason": "market_update_or_validation_failed",
         "missing_components": [
           "market"
         ],
         "missing_reasons": {
-          "market": "market_data_base_date_mismatch"
+          "market": "market_update_or_validation_failed"
         },
         "stop_reason": null
       }
@@ -421,7 +419,7 @@
         "market_score": null,
         "market_condition": null,
         "evaluation_status": "stopped",
-        "stop_reason": "market_data_base_date_mismatch",
+        "stop_reason": "market_update_or_validation_failed",
         "market_internal_score": 2,
         "market_internal": {
           "above_ma25_ratio": 35.83,
@@ -447,9 +445,7 @@
           "internal": 2,
           "futures": null,
           "cme_futures": null
-        },
-        "expected_base_date": "2026-11-27",
-        "actual_base_date": "2026-11-25"
+        }
       },
       "volume_supply_evaluation": {
         "volume_supply_score": 6,
@@ -517,12 +513,12 @@
         "sector_excluded": false,
         "sector_exclusion_reason": null,
         "market_excluded": true,
-        "market_exclusion_reason": "market_data_base_date_mismatch",
+        "market_exclusion_reason": "market_update_or_validation_failed",
         "missing_components": [
           "market"
         ],
         "missing_reasons": {
-          "market": "market_data_base_date_mismatch"
+          "market": "market_update_or_validation_failed"
         },
         "stop_reason": null
       }
@@ -656,7 +652,7 @@
         "market_score": null,
         "market_condition": null,
         "evaluation_status": "stopped",
-        "stop_reason": "market_data_base_date_mismatch",
+        "stop_reason": "market_update_or_validation_failed",
         "market_internal_score": 2,
         "market_internal": {
           "above_ma25_ratio": 35.83,
@@ -682,9 +678,7 @@
           "internal": 2,
           "futures": null,
           "cme_futures": null
-        },
-        "expected_base_date": "2026-11-27",
-        "actual_base_date": "2026-11-25"
+        }
       },
       "volume_supply_evaluation": {
         "volume_supply_score": 8,
@@ -752,12 +746,12 @@
         "sector_excluded": false,
         "sector_exclusion_reason": null,
         "market_excluded": true,
-        "market_exclusion_reason": "market_data_base_date_mismatch",
+        "market_exclusion_reason": "market_update_or_validation_failed",
         "missing_components": [
           "market"
         ],
         "missing_reasons": {
-          "market": "market_data_base_date_mismatch"
+          "market": "market_update_or_validation_failed"
         },
         "stop_reason": null
       }
@@ -891,7 +885,7 @@
         "market_score": null,
         "market_condition": null,
         "evaluation_status": "stopped",
-        "stop_reason": "market_data_base_date_mismatch",
+        "stop_reason": "market_update_or_validation_failed",
         "market_internal_score": 2,
         "market_internal": {
           "above_ma25_ratio": 35.83,
@@ -917,9 +911,7 @@
           "internal": 2,
           "futures": null,
           "cme_futures": null
-        },
-        "expected_base_date": "2026-11-27",
-        "actual_base_date": "2026-11-25"
+        }
       },
       "volume_supply_evaluation": {
         "volume_supply_score": 5,
@@ -990,12 +982,12 @@
         "sector_excluded": false,
         "sector_exclusion_reason": null,
         "market_excluded": true,
-        "market_exclusion_reason": "market_data_base_date_mismatch",
+        "market_exclusion_reason": "market_update_or_validation_failed",
         "missing_components": [
           "market"
         ],
         "missing_reasons": {
-          "market": "market_data_base_date_mismatch"
+          "market": "market_update_or_validation_failed"
         },
         "stop_reason": null
       }
@@ -1181,7 +1173,7 @@
         "market_score": null,
         "market_condition": null,
         "evaluation_status": "stopped",
-        "stop_reason": "market_data_base_date_mismatch",
+        "stop_reason": "market_update_or_validation_failed",
         "market_internal_score": 2,
         "market_internal": {
           "above_ma25_ratio": 35.83,
@@ -1207,9 +1199,7 @@
           "internal": 2,
           "futures": null,
           "cme_futures": null
-        },
-        "expected_base_date": "2026-11-27",
-        "actual_base_date": "2026-11-25"
+        }
       },
       "volume_supply_evaluation": {
         "volume_supply_score": 5,
@@ -1277,12 +1267,12 @@
         "sector_excluded": false,
         "sector_exclusion_reason": null,
         "market_excluded": true,
-        "market_exclusion_reason": "market_data_base_date_mismatch",
+        "market_exclusion_reason": "market_update_or_validation_failed",
         "missing_components": [
           "market"
         ],
         "missing_reasons": {
-          "market": "market_data_base_date_mismatch"
+          "market": "market_update_or_validation_failed"
         },
         "stop_reason": null
       }
@@ -1416,7 +1406,7 @@
         "market_score": null,
         "market_condition": null,
         "evaluation_status": "stopped",
-        "stop_reason": "market_data_base_date_mismatch",
+        "stop_reason": "market_update_or_validation_failed",
         "market_internal_score": 2,
         "market_internal": {
           "above_ma25_ratio": 35.83,
@@ -1442,9 +1432,7 @@
           "internal": 2,
           "futures": null,
           "cme_futures": null
-        },
-        "expected_base_date": "2026-11-27",
-        "actual_base_date": "2026-11-25"
+        }
       },
       "volume_supply_evaluation": {
         "volume_supply_score": 5,
@@ -1512,12 +1500,12 @@
         "sector_excluded": false,
         "sector_exclusion_reason": null,
         "market_excluded": true,
-        "market_exclusion_reason": "market_data_base_date_mismatch",
+        "market_exclusion_reason": "market_update_or_validation_failed",
         "missing_components": [
           "market"
         ],
         "missing_reasons": {
-          "market": "market_data_base_date_mismatch"
+          "market": "market_update_or_validation_failed"
         },
         "stop_reason": null
       }
@@ -1645,7 +1633,7 @@
         "market_score": null,
         "market_condition": null,
         "evaluation_status": "stopped",
-        "stop_reason": "market_data_base_date_mismatch",
+        "stop_reason": "market_update_or_validation_failed",
         "market_internal_score": 2,
         "market_internal": {
           "above_ma25_ratio": 35.83,
@@ -1671,9 +1659,7 @@
           "internal": 2,
           "futures": null,
           "cme_futures": null
-        },
-        "expected_base_date": "2026-11-27",
-        "actual_base_date": "2026-11-25"
+        }
       },
       "volume_supply_evaluation": {
         "volume_supply_score": 5,
@@ -1741,12 +1727,12 @@
         "sector_excluded": false,
         "sector_exclusion_reason": null,
         "market_excluded": true,
-        "market_exclusion_reason": "market_data_base_date_mismatch",
+        "market_exclusion_reason": "market_update_or_validation_failed",
         "missing_components": [
           "market"
         ],
         "missing_reasons": {
-          "market": "market_data_base_date_mismatch"
+          "market": "market_update_or_validation_failed"
         },
         "stop_reason": null
       }
@@ -1870,7 +1856,7 @@
         "market_score": null,
         "market_condition": null,
         "evaluation_status": "stopped",
-        "stop_reason": "market_data_base_date_mismatch",
+        "stop_reason": "market_update_or_validation_failed",
         "market_internal_score": 2,
         "market_internal": {
           "above_ma25_ratio": 35.83,
@@ -1896,9 +1882,7 @@
           "internal": 2,
           "futures": null,
           "cme_futures": null
-        },
-        "expected_base_date": "2026-11-27",
-        "actual_base_date": "2026-11-25"
+        }
       },
       "volume_supply_evaluation": {
         "volume_supply_score": 6,
@@ -1969,12 +1953,12 @@
         "sector_excluded": false,
         "sector_exclusion_reason": null,
         "market_excluded": true,
-        "market_exclusion_reason": "market_data_base_date_mismatch",
+        "market_exclusion_reason": "market_update_or_validation_failed",
         "missing_components": [
           "market"
         ],
         "missing_reasons": {
-          "market": "market_data_base_date_mismatch"
+          "market": "market_update_or_validation_failed"
         },
         "stop_reason": null
       }
@@ -2102,7 +2086,7 @@
         "market_score": null,
         "market_condition": null,
         "evaluation_status": "stopped",
-        "stop_reason": "market_data_base_date_mismatch",
+        "stop_reason": "market_update_or_validation_failed",
         "market_internal_score": 2,
         "market_internal": {
           "above_ma25_ratio": 35.83,
@@ -2128,9 +2112,7 @@
           "internal": 2,
           "futures": null,
           "cme_futures": null
-        },
-        "expected_base_date": "2026-11-27",
-        "actual_base_date": "2026-11-25"
+        }
       },
       "volume_supply_evaluation": {
         "volume_supply_score": 10,
@@ -2198,12 +2180,12 @@
         "sector_excluded": false,
         "sector_exclusion_reason": null,
         "market_excluded": true,
-        "market_exclusion_reason": "market_data_base_date_mismatch",
+        "market_exclusion_reason": "market_update_or_validation_failed",
         "missing_components": [
           "market"
         ],
         "missing_reasons": {
-          "market": "market_data_base_date_mismatch"
+          "market": "market_update_or_validation_failed"
         },
         "stop_reason": null
       }
