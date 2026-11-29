@@ -13,6 +13,11 @@ def stop(message):
 
 
 def main():
+    mode = os.getenv("STOCK_EXPORT_MODE", "official")
+    if mode not in ("official", "provisional"):
+        stop("Invalid export mode")
+    RANKING = Path("output/strategy_hits_provisional_latest.json") if mode == "provisional" else globals()["RANKING"]
+    STOCK_DIR = Path("output/stocks_provisional") if mode == "provisional" else globals()["STOCK_DIR"]
     if not RANKING.is_file():
         stop("正式ランキングJSONがありません")
 
@@ -29,9 +34,9 @@ def main():
         stop("指定基準日と正式ランキングが不一致です")
 
     if (
-        data.get("publication_status") != "official"
-        or data.get("evaluation_status") != "official"
-        or data.get("official_publication_allowed") is not True
+        data.get("publication_status") != mode
+        or data.get("evaluation_status") != mode
+        or data.get("official_publication_allowed") is not (mode == "official")
     ):
         stop("正式公開データではありません")
 
@@ -74,8 +79,8 @@ def main():
             stop(f"最終評価欠損: {code}")
 
         if (
-            evaluation.get("evaluation_status") != "ok"
-            or evaluation.get("publication_status") != "official"
+            evaluation.get("evaluation_status") != ("ok" if mode == "official" else "provisional")
+            or evaluation.get("publication_status") != mode
             or evaluation.get("final_score") is None
             or not evaluation.get("final_rank")
         ):
@@ -97,7 +102,7 @@ def main():
 
     print(
         f"[STOCK JSON EXPORTED] "
-        f"base_date={base_date} count={len(output)}"
+        f"mode={mode} base_date={base_date} count={len(output)}"
     )
 
 
