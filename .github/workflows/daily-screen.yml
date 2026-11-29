@@ -8,6 +8,15 @@ on:
         description: "Base date YYYY-MM-DD (blank = latest JP trading day)"
         required: false
         type: string
+      run_mode:
+        description: "Execution mode (auto, morning, evening)"
+        required: true
+        default: auto
+        type: choice
+        options:
+          - auto
+          - morning
+          - evening
   schedule:
     # JST 07:00（月〜金）
     - cron: "0 22 * * 0-4"
@@ -55,6 +64,8 @@ jobs:
         id: date
         env:
           MANUAL_BASE_DATE: ${{ github.event.inputs.base_date }}
+          RUN_MODE: ${{ inputs.run_mode || 'auto' }}
+          SCHEDULE_CRON: ${{ github.event.schedule }}
         run: |
           python - <<'PY'
           import os
@@ -64,9 +75,16 @@ jobs:
           import pandas as pd
           import exchange_calendars as xcals
 
-          today = datetime.now(
-              ZoneInfo("Asia/Tokyo")
-          ).date()
+          now = datetime.now(ZoneInfo("Asia/Tokyo"))
+          today = now.date()
+          mode = os.environ["RUN_MODE"]
+          cron = os.environ.get("SCHEDULE_CRON", "")
+          if mode == "auto":
+              mode = ("evening" if cron == "30 9 * * 1-5" else
+                      "morning" if cron == "0 22 * * 0-4" else
+                      "evening" if now.hour >= 18 else "morning")
+          if mode not in ("morning", "evening"):
+              raise RuntimeError("Invalid execution mode")
 
           manual = os.getenv(
               "MANUAL_BASE_DATE", ""
@@ -98,7 +116,7 @@ jobs:
               start = pd.Timestamp(
                   today - timedelta(days=30)
               )
-              end = pd.Timestamp(today if datetime.now(ZoneInfo("Asia/Tokyo")).hour >= 18 else today - timedelta(days=1))
+              end = pd.Timestamp(today if mode == "evening" and now.hour >= 18 else today - timedelta(days=1))
 
               sessions = calendar.sessions_in_range(
                   start, end
@@ -119,6 +137,8 @@ jobs:
               f.write(
                   f"base_date={base_date.isoformat()}\n"
               )
+              f.write(f"run_mode={mode}\n")
+          print("RUN_MODE:", mode)
 
           print("JST today:", today)
           print("Selected BASE_DATE:", base_date)
@@ -135,6 +155,7 @@ jobs:
 
       - name: Update CME futures market data
         id: market_update
+        if: steps.date.outputs.run_mode == 'morning'
         continue-on-error: true
         env:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
@@ -142,6 +163,7 @@ jobs:
 
       - name: Validate CME market data
         id: market_validation
+        if: steps.date.outputs.run_mode == 'morning'
         continue-on-error: true
         env:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
@@ -216,6 +238,7 @@ jobs:
 
       - name: Diagnose CME reference market data
         id: reference_diagnostic
+        if: steps.date.outputs.run_mode == 'morning'
         continue-on-error: true
         env:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
