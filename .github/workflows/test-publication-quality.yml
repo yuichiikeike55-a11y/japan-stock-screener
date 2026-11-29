@@ -32,3 +32,21 @@ jobs:
           if BASE_DATE=1900-01-01 STOCK_EXPORT_MODE=provisional python scripts/export_stock_json.py; then
             exit 1
           fi
+      - name: Verify empty provisional ranking removes stale files
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path('output/strategy_hits_provisional_latest.json')
+          data = json.loads(p.read_text())
+          data['results'] = []
+          data['unique_stock_count'] = 0
+          p.write_text(json.dumps(data))
+          PY
+          export BASE_DATE=$(python -c "import json; print(json.load(open('output/strategy_hits_provisional_latest.json'))['base_date'])")
+          STOCK_EXPORT_MODE=provisional python scripts/export_stock_json.py
+          python - <<'PY'
+          from pathlib import Path
+          assert not list(Path('output/stocks_provisional').glob('*.json'))
+          PY
+          git diff --exit-code -- output/stocks output/strategy_hits_latest.json
