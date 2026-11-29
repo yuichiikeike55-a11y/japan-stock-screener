@@ -12,6 +12,7 @@ import pandas as pd
 from market_data.providers import fetch_yfinance
 from market_data.normalizers import normalize_yfinance
 from market_data.validators import validate_freshness
+from market_data.osaka_comparison import compare_osaka
 
 JST = ZoneInfo("Asia/Tokyo")
 CME_SYMBOL = "NKD=F"
@@ -73,7 +74,7 @@ def get_dates():
                 "STOP: BASE_DATE is not TSE session"
             )
 
-        evaluation_date = base_date + timedelta(days=1)
+        evaluation_date = next_session(base_date)
     else:
         today = now.date()
 
@@ -147,6 +148,14 @@ def save_json(path, payload):
 
 def main():
     base_date, cutoff = get_dates()
+
+    if os.getenv("OSAKA_FUTURES_FILE"):
+        raw = json.loads(Path(os.environ["OSAKA_FUTURES_FILE"]).read_text(encoding="utf-8"))
+        checked = compare_osaka(raw, base_date, cutoff.date())
+        # Diagnostic only until downstream publication gates support Osaka.
+        save_json(REFERENCE_OUTPUT, {"base_date": base_date.isoformat(), "results": [checked], "official_publication_allowed": False})
+        print("[OSAKA COMPARISON VERIFIED]", flush=True)
+        return
 
     current_cutoff, previous_cutoff = (
         comparison_cutoffs(cutoff)
