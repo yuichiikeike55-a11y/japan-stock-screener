@@ -1,34 +1,31 @@
 # japan-stock-screener
 Free Japan stock 25MA pullback screener
 
-## 朝の日経225現物指数
+## 朝の外部地合い
 
-朝の正式評価では、株式評価基準日とその前の東証営業日の日経225現物指数の確定終値を比較します。月曜日や祝日明けも東証営業日を使います。朝7時の評価は前営業日の値動きを反映します。夕方は従来どおり地合いを省略します。
+朝7時（日本時間）は、日経225夜間先物の確定終値と直近の日経225現物確定終値の乖離率、S&P500・NASDAQ総合・NYダウ・SOXの確定終値の騰落率、VIX確定水準を使用します。重みは順に40・20・15・10・10・5%です。外部判定は `market_evaluation.external_market_condition`、内部地合いを含む判定は `market_evaluation.market_condition` を参照します。必須データが欠ける場合は正式採点を停止します。夕方は従来どおり地合いを省略します。
 
-Yahoo Finance の `^N225` 日足を使う設定は、対象データの公開利用を許諾されている場合に限り、有効にできます。GitHub の **Settings → Secrets and variables → Actions → Variables** で `NIKKEI_YAHOO_PUBLICATION_ALLOWED` に `true` を設定します。許諾を確認できない場合は未設定のままにしてください。
-
-公開利用が認められたデータを手動で使う場合は、同じ設定画面の **Secrets** でリポジトリシークレット `NIKKEI_CASH_JSON` を登録します。次は日付が11月27日の例です。実際の基準日と前営業日、終値、出所で更新してください。
+Yahoo Finance の取得は、対象データの価格と派生値を公開ランキングに掲載する許諾を確認できた場合に限り、GitHubのActions変数 `EXTERNAL_YAHOO_PUBLICATION_ALLOWED` を `true` にして有効化します。自動化した夜間先物の取得元は未確定です。公開利用が認められた夜間終値を入手できた場合は、Actionsシークレット `NIKKEI_OVERNIGHT_JSON` を使用します。
 
 ```json
 {
-  "key": "nikkei225_cash_index",
-  "symbol": "^N225",
+  "base_date": "2026-11-30",
+  "trading_date": "2026-12-01",
+  "product": "OSE_NIKKEI_225_FUTURES_LARGE",
   "source": "manual",
   "source_name": "",
-  "base_date": "2026-11-27",
-  "previous_date": "2026-11-26",
-  "close_at": "2026-11-27T15:30:00+09:00",
-  "previous_close_at": "2026-11-26T15:30:00+09:00",
+  "contract_id": "",
+  "contract_id_verified": false,
   "close": null,
-  "previous_close": null,
-  "official_closes_verified": false,
-  "derived_publication_allowed": false
+  "close_at": "2026-12-01T06:00:00+09:00",
+  "official_close_verified": false,
+  "publication_allowed": false
 }
 ```
 
-終値はJSON数値で入力し、実際の出所を `source_name` に記載します。両方が確定終値と確認できた場合のみ `official_closes_verified` を、騰落率・採点結果を公開できる場合のみ `derived_publication_allowed` を `true` にします。手動入力も実行日ごとに基準日を照合します。生の終値は実行中だけ保持します。
+`source_name` は実際の取得元を、`contract_id` は確認できた限月（例 `2026-12`）または出所が明示する期近契約の識別子を入れます。出所で対象・終値・契約を確認し、価格と派生値を公開できる場合に該当フラグを `true` にします。現物終値は許諾済みのYahoo Financeから取得できます。手動で指定する場合は、`comparison_close`、`comparison_symbol: "^N225"`、`comparison_source: "manual"`、`comparison_date`（株式評価基準日）、`comparison_close_at`（現物取引の引け日時）を追加し、公開許諾と終値確認を両方の価格について行います。比較式は「夜間先物終値 ÷ 現物指数終値 − 1」です。出所が表示する先物前日比は採点に使いません。
 
-承認前の検証は `fix/publication-quality` ブランチの **Daily Japan Stock Screener → Run workflow → morning** で実施できます。ローカルでは `BASE_DATE`、`CASH_MARKET_FILE`（一時出力パス）、`CASH_MARKET_RUN_ID`（実行ごとに異なる値）と入力を設定し、`python market_data_runner.py`、`python market_data_runner.py --validate`、`python screener.py` を順に実行します。検証用の作業ディレクトリから絶対パスでスクリプトを実行すると、ランキング出力も隔離できます。
+作業ブランチでは **Daily Japan Stock Screener → Run workflow → morning** で検証できます。ローカルでは `BASE_DATE`、`EXTERNAL_MARKET_FILE`、実行ごとに異なる `EXTERNAL_MARKET_RUN_ID` と上記入力を設定し、`python market_data_runner.py`、`python market_data_runner.py --validate`、`python screener.py` の順に実行します。
 
 ## ランキングと個別指標の参照
 

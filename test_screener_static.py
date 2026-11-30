@@ -56,10 +56,10 @@ def main():
     if not any(
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
-        and node.func.id == "validate_cash_market"
+        and node.func.id == "validate_external_market"
         for node in ast.walk(market_function)
     ):
-        raise RuntimeError("Market scoring must validate Nikkei cash index")
+        raise RuntimeError("Market scoring must validate external market")
 
     print("ALL STATIC CHECKS PASSED")
 

@@ -170,3 +170,27 @@ def fetch_nikkei_cash_closes(previous_date, base_date):
         "close": float(history["Close"].iloc[1]),
         "official_closes_verified": True,
     }
+
+
+def fetch_index_closes(symbol, sessions):
+    """Require the requested dated INDEX observations in the provider's market timezone."""
+    ticker = yf.Ticker(symbol)
+    result = ticker.history(
+        start=sessions[0].isoformat(), end=(sessions[-1] + timedelta(days=1)).isoformat(),
+        interval="1d", auto_adjust=False, timeout=15,
+    )
+    metadata = ticker.history_metadata
+    expected_zone = {"^N225": "Asia/Tokyo", "^VIX": "America/Chicago"}.get(
+        symbol, "America/New_York"
+    )
+    if (
+        metadata.get("symbol") != symbol or metadata.get("instrumentType") != "INDEX"
+        or metadata.get("exchangeTimezoneName") != expected_zone
+        or result.empty or "Close" not in result or result.index.tz is None
+    ):
+        raise ValueError(f"{symbol}: incorrect identity or unavailable close")
+    dates = result.index.tz_convert(expected_zone).date
+    if len(set(dates)) != len(dates):
+        raise ValueError(f"{symbol}: duplicate daily observations")
+    closes = dict(zip(dates, result["Close"]))
+    return [float(closes[day]) for day in sessions]

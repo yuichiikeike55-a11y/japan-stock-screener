@@ -13,7 +13,7 @@ import yfinance as yf
 import urllib.request
 from bs4 import BeautifulSoup
 
-from market_data_runner import validate_cash_market
+from market_data_runner import external_missing, validate_external_market
 
 JST = ZoneInfo("Asia/Tokyo")
 
@@ -3318,10 +3318,10 @@ def score_market_condition_15(
       25MA上向き率  3点
       値上がり率    2点
 
-    日経225現物指数：6点
+    外部地合い総合評価：6点
 
     市場内部9点は診断情報として保持する。
-    現物指数未検証の場合、正式15点は評価停止する。
+    外部地合い未検証の場合、正式15点は評価停止する。
     """
 
     def stopped(reason, internal=None, **details):
@@ -3330,6 +3330,13 @@ def score_market_condition_15(
             "market_condition": None,
             "evaluation_status": "stopped",
             "stop_reason": reason,
+            "external_score_100": None,
+            "external_score_6": None,
+            "external_market_condition": None,
+            "external_coverage_pct": None,
+            "external_missing_components": None,
+            "external_components": {},
+            "official_publication_allowed": False,
         }
 
         if internal is not None:
@@ -3338,7 +3345,7 @@ def score_market_condition_15(
             result["market_score_breakdown"] = {
                 **internal["breakdown"],
                 "internal": internal["score"],
-                "nikkei225_cash_index": None,
+                "external": None,
             }
 
         result.update(details)
@@ -3528,10 +3535,11 @@ def score_market_condition_15(
         return stopped(
             "market_update_or_validation_failed",
             internal=internal,
+            **external_missing(market_data_path, expected_date),
         )
 
     if market_data_path is None:
-        market_data_path = os.getenv("CASH_MARKET_FILE")
+        market_data_path = os.getenv("EXTERNAL_MARKET_FILE")
         if not market_data_path:
             return stopped("market_data_file_missing", internal=internal)
 
@@ -3576,30 +3584,11 @@ def score_market_condition_15(
         )
 
     try:
-        cash_index = validate_cash_market(market_data, date.fromisoformat(expected_date))
+        external = validate_external_market(market_data, date.fromisoformat(expected_date))
     except (ValueError, KeyError, TypeError, OverflowError) as error:
-        return stopped("cash_index_data_unverified", internal=internal, error=str(error))
+        return stopped("external_market_unverified", internal=internal, error=str(error))
 
-    change_pct = cash_index["change_pct"]
-
-    if change_pct >= 1.0:
-        cash_index_score = 6
-    elif change_pct >= 0.5:
-        cash_index_score = 5
-    elif change_pct >= 0.0:
-        cash_index_score = 4
-    elif change_pct >= -0.5:
-        cash_index_score = 2
-    elif change_pct >= -1.0:
-        cash_index_score = 1
-    else:
-        cash_index_score = 0
-
-    # --------------------------------------------------------
-    # 7. 地合い15点
-    # --------------------------------------------------------
-
-    total = internal_score + cash_index_score
+    total = internal_score + external["external_score_6"]
 
     if not 0 <= total <= 15:
         return stopped(
@@ -3619,23 +3608,16 @@ def score_market_condition_15(
         condition = "very_weak"
 
     return {
-        "market_score": int(total),
+        "market_score": total,
         "market_condition": condition,
         "market_internal_score": internal_score,
         "market_internal": internal["metrics"],
         "market_score_breakdown": {
             **internal["breakdown"],
             "internal": internal_score,
-            "nikkei225_cash_index": cash_index_score,
+            "external": external["external_score_6"],
         },
-        "cash_index": {
-            "key": cash_index["key"],
-            "symbol": cash_index["symbol"],
-            "source": cash_index["source"],
-            "base_date": cash_index["base_date"],
-            "previous_date": cash_index["previous_date"],
-            "change_pct": change_pct,
-        },
+        **external,
         "evaluation_status": "ok",
         "stop_reason": None,
     }
@@ -5073,9 +5055,9 @@ def main():
     )
 
     print(
-        "Nikkei 225 cash index:",
+        "External market:",
         market_breakdown.get(
-            "nikkei225_cash_index"
+            "external"
         ),
         "/6",
     )

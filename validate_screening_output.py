@@ -146,7 +146,7 @@ def check_common(data, expected):
     return rows
 
 
-def check_official_row(row, current_cash=None):
+def check_official_row(row, current_external=None):
     code = str(row["code"])
     final = row.get("final_evaluation")
 
@@ -195,30 +195,21 @@ def check_official_row(row, current_cash=None):
         fail(f"{code}: sector count != 18")
 
     market = row["market_evaluation"]
-    cash = market.get("cash_index")
-    if current_cash is not None or cash is not None:
-        from market_data.config import NIKKEI_CASH_KEY, NIKKEI_CASH_SYMBOL
+    if current_external is not None or "external_components" in market:
+        from market_data.external_conditions import score_external
 
-        if (
-            not isinstance(cash, dict)
-            or cash.get("key") != NIKKEI_CASH_KEY
-            or cash.get("symbol") != NIKKEI_CASH_SYMBOL
-            or cash.get("source") not in ("yahoo_finance", "manual")
-            or cash.get("base_date") != os.environ["BASE_DATE"]
-            or not number(cash.get("change_pct"), -5, 5)
-            or abs(cash["change_pct"]) >= 5
-            or "futures" in market
-        ):
-            fail(f"{code}: verified cash index required")
         try:
-            previous_date = date.fromisoformat(cash["previous_date"])
-            if previous_date >= date.fromisoformat(cash["base_date"]):
-                raise ValueError
-        except (KeyError, TypeError, ValueError):
-            fail(f"{code}: invalid cash index previous date")
-        fields = ("key", "symbol", "source", "base_date", "previous_date", "change_pct")
-        if current_cash is not None and any(cash.get(k) != current_cash[k] for k in fields):
-            fail(f"{code}: cash index differs from this run")
+            rows = market["external_components"]
+            if any(row["publication_allowed"] is not True for row in rows.values()):
+                raise ValueError("publication not allowed")
+            verified = current_external if current_external is not None else score_external(rows)
+            if any(market.get(key) != value for key, value in verified.items()):
+                raise ValueError("component scores differ")
+            internal = market["market_internal_score"]
+            if not number(internal, 0, 9) or market["market_score"] != internal + verified["external_score_6"]:
+                raise ValueError("total market score differs")
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
+            fail(f"{code}: invalid external market score: {error}")
     else:
         futures = market.get("futures")
 
@@ -303,17 +294,17 @@ def validate_official(data, expected):
     if not rows:
         fail("official ranking has zero rows")
 
-    current_cash = None
-    if market_path := os.getenv("CASH_MARKET_FILE"):
-        from market_data_runner import validate_cash_market
+    current_external = None
+    if market_path := os.getenv("EXTERNAL_MARKET_FILE"):
+        from market_data_runner import validate_external_market
 
         try:
-            current_cash = validate_cash_market(read_file(Path(market_path)), date.fromisoformat(expected))
+            current_external = validate_external_market(read_file(Path(market_path)), date.fromisoformat(expected))
         except (ValueError, TypeError, KeyError, OverflowError) as error:
-            fail(f"cash index validation failed: {error}")
+            fail(f"external market validation failed: {error}")
 
     for row in rows:
-        check_official_row(row, current_cash)
+        check_official_row(row, current_external)
 
     print(
         "OFFICIAL VALIDATION PASSED:",

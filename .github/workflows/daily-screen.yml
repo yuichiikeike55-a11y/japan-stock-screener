@@ -138,9 +138,9 @@ jobs:
                   f"base_date={base_date.isoformat()}\n"
               )
               f.write(f"run_mode={mode}\n")
-          market_file = os.path.join(os.environ["RUNNER_TEMP"], "nikkei_cash_market.json")
+          market_file = os.path.join(os.environ["RUNNER_TEMP"], "external_market.json")
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
-              f.write(f"CASH_MARKET_FILE={market_file}\n")
+              f.write(f"EXTERNAL_MARKET_FILE={market_file}\n")
           print("RUN_MODE:", mode)
 
           print("JST today:", today)
@@ -156,19 +156,19 @@ jobs:
             validate_screening_output.py
 
 
-      - name: Update verified Nikkei 225 cash closes
+      - name: Update verified external market data
         id: market_update
         if: steps.date.outputs.run_mode == 'morning'
         continue-on-error: true
         env:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
-          NIKKEI_CASH_JSON: ${{ secrets.NIKKEI_CASH_JSON }}
-          NIKKEI_YAHOO_PUBLICATION_ALLOWED: ${{ vars.NIKKEI_YAHOO_PUBLICATION_ALLOWED }}
+          NIKKEI_OVERNIGHT_JSON: ${{ secrets.NIKKEI_OVERNIGHT_JSON }}
+          EXTERNAL_YAHOO_PUBLICATION_ALLOWED: ${{ vars.EXTERNAL_YAHOO_PUBLICATION_ALLOWED }}
         run: |
           umask 077
           python market_data_runner.py
 
-      - name: Validate Nikkei 225 cash index
+      - name: Validate external market data
         id: market_validation
         if: steps.date.outputs.run_mode == 'morning' && steps.market_update.outcome == 'success'
         continue-on-error: true

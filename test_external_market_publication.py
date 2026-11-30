@@ -1,33 +1,36 @@
-"""Synthetic fixtures exercise CashIndex scoring and both publication paths."""
+"""Synthetic fixtures exercise external market scoring and both publication paths."""
 import copy
 import json
 import os
 import tempfile
 import unittest
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
 
 import market_data_runner as runner
+from market_data.external_conditions import COMPONENTS, index_points, vix_points
 import screener
 import validate_screening_output as validator
 from scripts.export_stock_json import main as export
 
 
-class TestCashIndexPublication(unittest.TestCase):
+class TestExternalMarketPublication(unittest.TestCase):
     def setUp(self):
         self.base_date = date(2026, 11, 27)
         self.now = datetime(2026, 11, 30, 7, 5, tzinfo=runner.JST)
         self.input = {
-            "key": "nikkei225_cash_index", "symbol": "^N225",
-            "source": "manual", "source_name": "synthetic",
-            "base_date": "2026-11-27", "previous_date": "2026-11-26",
-            "close": 59500, "previous_close": 58830,
-            "close_at": "2026-11-27T15:30:00+09:00",
-            "previous_close_at": "2026-11-26T15:30:00+09:00",
-            "official_closes_verified": True, "derived_publication_allowed": True,
+            "base_date": "2026-11-27", "trading_date": "2026-11-30",
+            "product": "OSE_NIKKEI_225_FUTURES_LARGE", "source": "manual",
+            "source_name": "synthetic fixture", "contract_id": "2026-12",
+            "contract_id_verified": True, "close": 60010,
+            "close_at": "2026-11-28T06:00:00+09:00", "comparison_close": 60070.75,
+            "comparison_symbol": "^N225", "comparison_source": "manual",
+            "comparison_date": "2026-11-27", "comparison_close_at": "2026-11-27T15:30:00+09:00",
+            "official_close_verified": True, "publication_allowed": True,
         }
         self.metrics = pd.DataFrame({
             "code": ["1234"], "close": [110], "previous_close": [100],
@@ -61,16 +64,22 @@ class TestCashIndexPublication(unittest.TestCase):
 
         self.enterContext(patch.dict(os.environ, {
             "BASE_DATE": self.base_date.isoformat(),
-            "CASH_MARKET_FILE": str(self.market),
-            "CASH_MARKET_RUN_ID": "synthetic:1",
-            "NIKKEI_YAHOO_PUBLICATION_ALLOWED": "",
-            "NIKKEI_CASH_JSON": json.dumps(self.input),
+            "EXTERNAL_MARKET_FILE": str(self.market),
+            "EXTERNAL_MARKET_RUN_ID": "synthetic:1",
+            "EXTERNAL_YAHOO_PUBLICATION_ALLOWED": "true",
+            "NIKKEI_OVERNIGHT_JSON": json.dumps(self.input),
             "SCREENER_RUN_MODE": "morning",
             "SCREENER_MARKET_UPDATE_FAILED": "0",
         }))
         clock = self.enterContext(patch.object(runner, "datetime", wraps=datetime))
         clock.now.return_value = self.now
         self.enterContext(patch.object(runner.sys, "argv", ["market_data_runner.py"]))
+
+        quotes = {"^GSPC": [100, 100.6], "^IXIC": [100, 100.8],
+                  "^DJI": [100, 100.3], "^SOX": [100, 101.2], "^VIX": [18]}
+        self.fetch = self.enterContext(patch.object(
+            runner, "fetch_index_closes", side_effect=lambda ticker, dates: quotes[ticker]
+        ))
 
     def run_screener(self, candidates=True):
         base_date = pd.Timestamp(self.base_date)
@@ -115,9 +124,16 @@ class TestCashIndexPublication(unittest.TestCase):
         ranking = json.loads(original)
         validator.validate_official(ranking, self.base_date.isoformat())
         stock = ranking["results"][0]
-        self.assertEqual(stock["final_evaluation"]["final_score"], 100)
-        self.assertEqual(stock["market_evaluation"]["market_score"], 15)
-        self.assertEqual(stock["market_evaluation"]["cash_index"]["key"], "nikkei225_cash_index")
+        self.assertEqual(stock["final_evaluation"]["max_score"], 100)
+        self.assertEqual(stock["final_evaluation"]["final_score"], 97.9)
+        self.assertEqual(stock["market_evaluation"]["market_score"], 12.9)
+        market = stock["market_evaluation"]
+        self.assertEqual(market["external_score_100"], 65)
+        self.assertEqual(market["external_score_6"], 3.9)
+        self.assertEqual(market["external_market_condition"], "強気")
+        self.assertEqual(market["external_components"]["nikkei_basis"]["score"], 50)
+        self.assertAlmostEqual(market["external_components"]["nikkei_basis"]["basis_pct"], -0.10113075)
+        self.assertAlmostEqual(sum(row["weight"] for row in market["external_components"].values()), 1)
         self.assertNotIn("futures", stock["market_evaluation"])
         self.export("official")
         individual = self.output / "stocks" / "1234.json"
@@ -152,74 +168,65 @@ class TestCashIndexPublication(unittest.TestCase):
         self.assertFalse(path.exists())
         self.assertEqual(official_path.read_bytes(), original)
 
-    def test_reject_prior_attempt_even_when_base_date_matches(self):
+    def test_missing_component_fails_closed_and_preserves_coverage(self):
         runner.main()
-        with patch.dict(os.environ, CASH_MARKET_RUN_ID="synthetic:2", NIKKEI_CASH_JSON=""):
-            with self.assertRaises(SystemExit):
-                runner.main()
-            self.assertIsNone(screener.score_market_condition_15(self.metrics)["market_score"])
+        with patch.dict(os.environ, EXTERNAL_MARKET_RUN_ID="synthetic:2"):
+            with patch.object(runner, "collect_nikkei", side_effect=ValueError):
+                with self.assertRaises(SystemExit):
+                    runner.main()
+            with patch.dict(os.environ, SCREENER_MARKET_UPDATE_FAILED="1"):
+                evaluation = screener.score_market_condition_15(self.metrics)
+                self.assertIsNone(evaluation["market_score"])
+                self.assertIsNone(evaluation["external_score_6"])
+                self.assertEqual(evaluation["external_coverage_pct"], 60)
+                self.assertEqual(evaluation["external_missing_components"], ["nikkei_basis"])
+                self.assertFalse(evaluation["official_publication_allowed"])
+                self.run_screener()
+                ranking = json.loads((self.output / "strategy_hits_provisional_latest.json").read_text())
+                validator.validate_provisional(ranking, self.base_date.isoformat())
+                self.assertEqual(ranking["max_score"], 85)
 
-    def test_accept_holiday_gap_and_reject_late_reuse(self):
-        holiday_morning = datetime(2026, 11, 24, 7, 5, tzinfo=runner.JST)
-        previous, _ = runner.cash_window(date(2026, 11, 20), holiday_morning)
-        self.assertEqual(previous, date(2026, 11, 19))
-        with self.assertRaisesRegex(ValueError, "outside"):
-            runner.cash_window(self.base_date, self.now.replace(hour=18))
-
-    def test_reject_tampered_rate_and_old_generation_time(self):
+    def test_prior_run_and_tampered_session_are_rejected(self):
         runner.main()
         payload = json.loads(self.market.read_text())
-        payload["cash_index"]["change_pct"] = 4.0
-        with self.assertRaisesRegex(ValueError, "inconsistent"):
-            runner.validate_cash_market(payload, self.base_date)
-        payload["generated_at"] = "2026-11-30T06:59:00+09:00"
-        with self.assertRaisesRegex(ValueError, "generation time"):
-            runner.validate_cash_market(payload, self.base_date)
+        with patch.dict(os.environ, EXTERNAL_MARKET_RUN_ID="synthetic:2"):
+            with self.assertRaisesRegex(ValueError, "did not come from this run"):
+                runner.validate_external_market(payload, self.base_date)
+        payload["components"]["sox"]["session_date"] = "2026-11-26"
+        with self.assertRaisesRegex(ValueError, "US sessions"):
+            runner.validate_external_market(payload, self.base_date)
 
-    def test_reject_unverified_wrong_date_and_intraday_inputs(self):
-        for field, value in (
-            ("symbol", "NKD=F"), ("previous_date", "2026-11-25"),
-            ("base_date", "2026-11-30"), ("close", float("nan")),
-            ("close", 0), ("close", 70000), ("official_closes_verified", False),
-            ("derived_publication_allowed", False),
-            ("close_at", "2026-11-30T12:36:00+09:00"),
-            ("previous_close_at", "2026-11-26T12:36:00+09:00"),
+    def test_unverified_nikkei_and_missing_yahoo_permission(self):
+        data = dict(self.input, contract_id_verified=False)
+        with patch.dict(os.environ, NIKKEI_OVERNIGHT_JSON=json.dumps(data),
+                        EXTERNAL_YAHOO_PUBLICATION_ALLOWED=""):
+            with self.assertRaises(SystemExit):
+                runner.main()
+            self.fetch.assert_not_called()
+            payload = json.loads(self.market.read_text())
+            self.assertFalse(payload["official_publication_allowed"])
+            self.assertEqual(set(payload["external_missing_components"]), set(COMPONENTS))
+
+    def test_us_holiday_short_close_and_summer_time(self):
+        before = datetime.fromisoformat("2026-11-28T03:10:00+09:00")
+        self.assertEqual(runner.us_sessions(before)[-1][0], date(2026, 11, 27))
+        self.assertEqual(runner.us_sessions(before, vix=True)[-1][0], date(2026, 11, 25))
+        sessions = runner.us_sessions(self.now)
+        self.assertEqual([day for day, _ in sessions], [date(2026, 11, 25), date(2026, 11, 27)])
+        self.assertEqual(sessions[-1][1].isoformat(), "2026-11-27T18:00:00+00:00")
+        cutoff = datetime.fromisoformat("2026-07-08T07:00:00+09:00")
+        self.assertEqual(runner.us_sessions(cutoff)[-1][1].isoformat(), "2026-07-07T20:00:00+00:00")
+
+    def test_boundaries(self):
+        for rate, points in (
+            ("2", 100), ("1.999", 90), ("1", 90), ("0.999", 75),
+            ("0.5", 75), ("0.499", 60), ("0.2", 60), ("0.199", 50),
+            ("-0.199", 50), ("-0.2", 40), ("-0.499", 40), ("-0.5", 25),
+            ("-0.999", 25), ("-1", 10), ("-1.999", 10), ("-2", 0),
         ):
-            with self.subTest(field=field, value=value), patch.dict(os.environ, {
-                "NIKKEI_CASH_JSON": json.dumps(dict(self.input, **{field: value})),
-            }):
-                with self.assertRaises(ValueError):
-                    runner.main()
-                self.assertFalse(self.market.exists())
-
-    def test_yahoo_requires_permission_and_failed_yahoo_uses_manual(self):
-        with patch.object(runner, "fetch_nikkei_cash_closes", side_effect=ValueError) as fetch:
-            runner.main()
-            fetch.assert_not_called()
-            with patch.dict(os.environ, NIKKEI_YAHOO_PUBLICATION_ALLOWED="true"):
-                runner.main()
-            fetch.assert_called_once_with(date(2026, 11, 26), self.base_date)
-        self.assertEqual(json.loads(self.market.read_text())["cash_index"]["source"], "manual")
-
-    def test_authorized_yahoo_uses_two_closes_and_session_timestamps(self):
-        row = dict(self.input, source="yahoo_finance")
-        for key in ("close_at", "previous_close_at", "derived_publication_allowed"):
-            del row[key]
-        with patch.dict(os.environ, NIKKEI_YAHOO_PUBLICATION_ALLOWED="true", NIKKEI_CASH_JSON=""):
-            with patch.object(runner, "fetch_nikkei_cash_closes", return_value=row):
-                runner.main()
-        validated = runner.validate_cash_market(json.loads(self.market.read_text()), self.base_date)
-        self.assertEqual(validated["source"], "yahoo_finance")
-        self.assertEqual(validated["close_at"], "2026-11-27T06:30:00+00:00")
-        self.assertAlmostEqual(validated["change_pct"], (59500 / 58830 - 1) * 100)
-
-    def test_cash_index_thresholds(self):
-        for close, points in (
-            (10100, 6), (10050, 5), (10000, 4),
-            (9950, 2), (9900, 1), (9899, 0),
-        ):
-            row = dict(self.input, close=close, previous_close=10000)
-            with self.subTest(close=close), patch.dict(os.environ, NIKKEI_CASH_JSON=json.dumps(row)):
-                runner.main()
-                evaluation = screener.score_market_condition_15(self.metrics)
-                self.assertEqual(evaluation["market_score_breakdown"]["nikkei225_cash_index"], points)
+            with self.subTest(rate=rate):
+                self.assertEqual(index_points(Decimal(rate)), points)
+        for level, points in ((14.99, 100), (15, 75), (19.99, 75), (20, 50),
+                              (24.99, 50), (25, 25), (29.99, 25), (30, 0)):
+            with self.subTest(level=level):
+                self.assertEqual(vix_points(level), points)
