@@ -1,0 +1,39 @@
+# Save this as .github/workflows/private-screening.yml in japan-stock-screener-data.
+name: Private Japan Stock Screener
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_date:
+        description: Base date YYYY-MM-DD (blank = latest JP trading day)
+        type: string
+      run_mode:
+        description: Execution mode
+        type: choice
+        options:
+          - auto
+          - morning
+          - evening
+        default: evening
+      publish:
+        description: Save verified JSON to this private repository
+        type: boolean
+        default: false
+  schedule:
+    - cron: "0 22 * * 0-4"
+    - cron: "30 9 * * 1-5"
+
+permissions:
+  contents: write
+
+jobs:
+  screening:
+    if: github.event_name == 'workflow_dispatch' || vars.PRIVATE_SCREENING_SCHEDULE_ENABLED == 'true'
+    uses: yuichiikeike55-a11y/japan-stock-screener/.github/workflows/daily-screen.yml@fix/publication-quality
+    with:
+      source_ref: fix/publication-quality
+      base_date: ${{ inputs.base_date || '' }}
+      run_mode: ${{ inputs.run_mode || 'auto' }}
+      publish: ${{ github.event_name == 'schedule' || inputs.publish == true }}
+    secrets:
+      NIKKEI_OVERNIGHT_JSON: ${{ secrets.NIKKEI_OVERNIGHT_JSON }}

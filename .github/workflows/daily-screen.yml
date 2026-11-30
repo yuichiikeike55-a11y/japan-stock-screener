@@ -2,27 +2,28 @@
 name: Daily Japan Stock Screener
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      base_date:
-        description: "Base date YYYY-MM-DD (blank = latest JP trading day)"
-        required: false
-        type: string
-      run_mode:
-        description: "Execution mode (auto, morning, evening)"
+      source_ref:
+        description: Same public source ref used to call this workflow
         required: true
+        type: string
+      base_date:
+        description: Base date YYYY-MM-DD (blank = latest JP trading day)
+        type: string
+        default: ''
+      run_mode:
+        description: Execution mode (auto, morning, evening)
+        type: string
         default: auto
-        type: choice
-        options:
-          - auto
-          - morning
-          - evening
-  schedule:
-    # JST 07:00（月〜金）
-    - cron: "0 22 * * 0-4"
+      publish:
+        description: Write validated data to the private repository
+        type: boolean
+        default: false
+    secrets:
+      NIKKEI_OVERNIGHT_JSON:
+        required: false
 
-    # JST 18:30（月〜金）
-    - cron: "30 9 * * 1-5"
 permissions:
   contents: write
 
@@ -32,14 +33,32 @@ concurrency:
 
 jobs:
   screen:
+    if: github.repository == 'yuichiikeike55-a11y/japan-stock-screener-data' && github.event.repository.private == true
     runs-on: ubuntu-latest
     timeout-minutes: 120
 
     steps:
-      - name: Checkout repository
+      - name: Checkout private data repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Checkout public source
+        uses: actions/checkout@v4
+        with:
+          repository: yuichiikeike55-a11y/japan-stock-screener
+          ref: ${{ inputs.source_ref }}
+          path: .screener-source
+          persist-credentials: false
+
+      - name: Prepare screening code
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp -- .screener-source/{screener,sector_indices,market_data_runner,validate_screening_output}.py .
+          mkdir -p market_data scripts
+          cp -- .screener-source/market_data/*.py market_data/
+          cp -- .screener-source/scripts/export_stock_json.py scripts/
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -63,7 +82,7 @@ jobs:
       - name: Determine base date
         id: date
         env:
-          MANUAL_BASE_DATE: ${{ github.event.inputs.base_date }}
+          MANUAL_BASE_DATE: ${{ inputs.base_date }}
           RUN_MODE: ${{ inputs.run_mode || 'auto' }}
           SCHEDULE_CRON: ${{ github.event.schedule }}
         run: |
@@ -422,7 +441,7 @@ jobs:
 
       - name: Commit validated results
         id: official_publish
-        if: github.ref == 'refs/heads/main' && steps.publication.outcome == 'success' && steps.stock_export.outcome == 'success'
+        if: inputs.publish && github.ref == 'refs/heads/main' && steps.publication.outcome == 'success' && steps.stock_export.outcome == 'success'
         shell: bash
         env:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
@@ -513,7 +532,7 @@ jobs:
           fi
 
           git commit -m "Publish validated screening for ${BASE_DATE}"
-          git push
+          git push origin HEAD:refs/heads/main
 
           echo "[OFFICIAL RESULTS PUBLISHED] ${BASE_DATE}"
 
@@ -531,6 +550,7 @@ jobs:
         if: >-
           ${{
             always() &&
+            inputs.publish &&
             github.ref == 'refs/heads/main' &&
             steps.screening_validation.outcome != 'success' &&
             steps.provisional_validation.outcome == 'success' &&
@@ -595,8 +615,10 @@ jobs:
               path = Path(f"output/stocks_provisional/{stock['code']}.json")
               if json.loads(path.read_text()) != stock:
                   raise SystemExit('STOP: provisional stock mismatch')
-          if Path('output/stocks_provisional').exists():
-              subprocess.run(['git', 'add', '-A', '--', 'output/stocks_provisional'], check=True)
+          stock_dir = 'output/stocks_provisional'
+          tracked = subprocess.check_output(['git', 'ls-files', '--', stock_dir], text=True)
+          if data['results'] or tracked:
+              subprocess.run(['git', 'add', '-A', '--', stock_dir], check=True)
           PY
 
           if [[ -f output/sector_indices_provisional_latest.json ]]; then
@@ -635,7 +657,7 @@ jobs:
           fi
 
           git commit -m "Publish provisional screening for ${BASE_DATE}"
-          git push
+          git push origin HEAD:refs/heads/main
 
           echo "[PROVISIONAL RESULTS PUBLISHED] ${BASE_DATE}"
 

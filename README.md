@@ -5,7 +5,7 @@ Free Japan stock 25MA pullback screener
 
 朝7時（日本時間）は、日経225夜間先物の確定終値と直近の日経225現物確定終値の乖離率、S&P500・NASDAQ総合・NYダウ・SOXの確定終値の騰落率、VIX確定水準を使用します。重みは順に40・20・15・10・10・5%です。外部判定は `market_evaluation.external_market_condition`、内部地合いを含む判定は `market_evaluation.market_condition` を参照します。必須データが欠ける場合は正式採点を停止します。夕方は従来どおり地合いを省略します。
 
-Yahoo Finance の取得は、対象データの価格と派生値を公開ランキングに掲載する許諾を確認できた場合に限り、GitHubのActions変数 `EXTERNAL_YAHOO_PUBLICATION_ALLOWED` を `true` にして有効化します。自動化した夜間先物の取得元は未確定です。公開利用が認められた夜間終値を入手できた場合は、Actionsシークレット `NIKKEI_OVERNIGHT_JSON` を使用します。
+Yahoo Finance の取得は、対象データの価格と派生値を公開ランキングに掲載する許諾を確認できた場合に限り、非公開データリポジトリのActions変数 `EXTERNAL_YAHOO_PUBLICATION_ALLOWED` を `true` にして有効化します。自動化した夜間先物の取得元は未確定です。公開利用が認められた夜間終値を入手できた場合は、非公開データリポジトリのActionsシークレット `NIKKEI_OVERNIGHT_JSON` を使用します。
 
 ```json
 {
@@ -25,7 +25,13 @@ Yahoo Finance の取得は、対象データの価格と派生値を公開ラン
 
 `source_name` は実際の取得元を、`contract_id` は確認できた限月（例 `2026-12`）または出所が明示する期近契約の識別子を入れます。出所で対象・終値・契約を確認し、価格と派生値を公開できる場合に該当フラグを `true` にします。現物終値は許諾済みのYahoo Financeから取得できます。手動で指定する場合は、`comparison_close`、`comparison_symbol: "^N225"`、`comparison_source: "manual"`、`comparison_date`（株式評価基準日）、`comparison_close_at`（現物取引の引け日時）を追加し、公開許諾と終値確認を両方の価格について行います。比較式は「夜間先物終値 ÷ 現物指数終値 − 1」です。出所が表示する先物前日比は採点に使いません。
 
-作業ブランチでは **Daily Japan Stock Screener → Run workflow → morning** で検証できます。ローカルでは `BASE_DATE`、`EXTERNAL_MARKET_FILE`、実行ごとに異なる `EXTERNAL_MARKET_RUN_ID` と上記入力を設定し、`python market_data_runner.py`、`python market_data_runner.py --validate`、`python screener.py` の順に実行します。
+## 非公開リポジトリでの実行
+
+[呼び出し用Workflow](docs/private-screening-workflow.yml)を、`yuichiikeike55-a11y/japan-stock-screener-data` の `.github/workflows/private-screening.yml` に置きます。本番で使うときは、`uses` と `source_ref` を同じ承認済みコミットSHAに固定します。公開リポジトリはコードを提供し、スクリーニングの処理、ログ、アーティファクト、生成JSONは指定した非公開リポジトリ内に置きます。非公開側への保存には、そのリポジトリのActionsが発行する `GITHUB_TOKEN` を使用します。
+
+初回は非公開リポジトリの **Actions → Private Japan Stock Screener → Run workflow** から `publish` をオフのまま実行します。市場データの自動取得・保存条件と検証結果を確認してから公開設定を行います。定期実行を有効にする設定は、非公開リポジトリのActions変数 `PRIVATE_SCREENING_SCHEDULE_ENABLED=true` です。
+
+ローカルでは `BASE_DATE`、`EXTERNAL_MARKET_FILE`、実行ごとに異なる `EXTERNAL_MARKET_RUN_ID` と上記入力を設定し、`python market_data_runner.py`、`python market_data_runner.py --validate`、`python screener.py` の順に実行します。
 
 ## ランキングと個別指標の参照
 
