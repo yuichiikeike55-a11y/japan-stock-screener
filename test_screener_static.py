@@ -35,7 +35,7 @@ def main():
         "score_market_condition_15",
         "load_sector_evaluation_data",
         "score_final_evaluation_100",
-        "attach_final_evaluations",
+        "apply_final_evaluation_to_hits",
         "main",
     ]
 
@@ -52,61 +52,14 @@ def main():
 
     print("PASS: Required functions")
 
-    # 3. 地合い採点の既知の仕様不一致
-    market_function = functions[
-        "score_market_condition_15"
-    ]
-
-    assignments = [
-        node
+    market_function = functions["score_market_condition_15"]
+    if not any(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "validate_osaka_market"
         for node in ast.walk(market_function)
-        if isinstance(node, ast.Assign)
-    ]
-
-    osaka_forced_false = any(
-        isinstance(node.value, ast.Constant)
-        and node.value.value is False
-        and any(
-            isinstance(target, ast.Name)
-            and target.id == "osaka_usable"
-            for target in node.targets
-        )
-        for node in assignments
-    )
-
-    if osaka_forced_false:
-        print(
-            "FAIL: Osaka futures is forcibly "
-            "marked unusable"
-        )
-    else:
-        print("PASS: Osaka futures flag")
-
-    # 4. 地合い評価がCME専用か確認
-    cme_only = any(
-        isinstance(node, ast.Assign)
-        and isinstance(node.value, ast.Name)
-        and node.value.id == "cme_score"
-        and any(
-            isinstance(target, ast.Name)
-            and target.id == "futures_score"
-            for target in node.targets
-        )
-        for node in assignments
-    )
-
-    if cme_only:
-        print(
-            "FAIL: Futures score uses CME only"
-        )
-    else:
-        print("PASS: Futures score structure")
-
-    if osaka_forced_false or cme_only:
-        raise RuntimeError(
-            "Market scoring implementation "
-            "does not match Osaka/CME specification"
-        )
+    ):
+        raise RuntimeError("Market scoring must validate Osaka futures")
 
     print("ALL STATIC CHECKS PASSED")
 

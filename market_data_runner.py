@@ -1,7 +1,7 @@
 
 import json
-import math
 import os
+import sys
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -9,30 +9,13 @@ from zoneinfo import ZoneInfo
 import exchange_calendars as xcals
 import pandas as pd
 
-from market_data.providers import fetch_yfinance
-from market_data.normalizers import normalize_yfinance
-from market_data.validators import validate_freshness
-from market_data.osaka_comparison import compare_osaka
+from market_data.osaka_comparison import compare_osaka, OSAKA_KEY
 
 JST = ZoneInfo("Asia/Tokyo")
 CME_SYMBOL = "NKD=F"
 
 EVALUATION_TIME = time(7, 0)
 PRICE_CUTOFF_TIME = time(7, 0)
-MAX_AGE_MINUTES = 180
-
-OFFICIAL_OUTPUT = Path("output/market_data.json")
-REFERENCE_OUTPUT = Path(
-    "output/market_data_reference_latest.json"
-)
-
-NOTE = (
-    "CME continuous futures data used. "
-    "Individual contract month not verified; "
-    "rollover may affect price comparison. "
-    "Annotation only; no score or rank penalty."
-)
-
 
 def calendar():
     return xcals.get_calendar("XTKS")
@@ -146,123 +129,108 @@ def save_json(path, payload):
             temporary.unlink()
 
 
-def main():
-    base_date, cutoff = get_dates()
-
-    if os.getenv("OSAKA_FUTURES_FILE"):
-        raw = json.loads(Path(os.environ["OSAKA_FUTURES_FILE"]).read_text(encoding="utf-8"))
-        checked = compare_osaka(raw, base_date, cutoff.date())
-        # Diagnostic only until downstream publication gates support Osaka.
-        save_json(REFERENCE_OUTPUT, {"base_date": base_date.isoformat(), "results": [checked], "official_publication_allowed": False})
-        print("[OSAKA COMPARISON VERIFIED]", flush=True)
-        return
-
-    current_cutoff, previous_cutoff = (
-        comparison_cutoffs(cutoff)
-    )
-
-    hourly = fetch_yfinance(CME_SYMBOL)
-
-    normalized = normalize_yfinance(
-        CME_SYMBOL,
-        hourly,
-        daily_df=None,
-        cutoff=current_cutoff,
-        previous_session_end=previous_cutoff,
-    )
-
-    validated = validate_freshness(
-        normalized,
-        MAX_AGE_MINUTES,
-        now=cutoff,
-    )
+def osaka_window(base_date, now):
+    """Fail closed across gaps where the OSE comparison needs its own calendar."""
+    if not is_session(base_date) or previous_session(now.date()) != base_date:
+        raise ValueError("base date is not the latest completed stock session")
+    trading_date = next_session(base_date)
+    ordinary_gap = 3 if base_date.weekday() == 4 else 1
+    if (trading_date - base_date).days != ordinary_gap:
+        raise ValueError("holiday or year-end gap requires an independently verified session calendar")
+    cutoff = datetime.combine(trading_date, EVALUATION_TIME, tzinfo=JST)
+    end = datetime.combine(trading_date, time(18), tzinfo=JST)
+    if not cutoff <= now < end:
+        raise ValueError("outside the Osaka morning evaluation window")
+    return trading_date, cutoff
 
 
-    print(
-        "[CME VALIDATION]",
-        json.dumps(
-            validated,
-            ensure_ascii=False,
-            default=str,
-        ),
-        flush=True,
-    )
+def market_run_id():
+    run_id = os.getenv("OSAKA_MARKET_RUN_ID")
+    if run_id:
+        return run_id
+    run_id = os.getenv("GITHUB_RUN_ID")
+    attempt = os.getenv("GITHUB_RUN_ATTEMPT")
+    return f"{run_id}:{attempt}" if run_id and attempt else None
 
-    if validated.get("status") != "ok":
-        raise RuntimeError(
-            "STOP: CME validation failed: "
-            f"status={validated.get('status')}, "
-            f"reason={validated.get('reason')}, "
-            f"age_minutes={validated.get('age_minutes')}"
-        )
 
-    value = validated.get("value")
-    previous = validated.get("previous_close")
-    change = validated.get("change_pct")
+def validate_osaka_market(payload, base_date, now=None):
+    now = now if now is not None else datetime.now(JST)
+    trading_date, cutoff = osaka_window(base_date, now)
+    if not isinstance(payload, dict) or payload.get("base_date") != base_date.isoformat():
+        raise ValueError("market base date mismatch")
+    run_id = market_run_id()
+    if not run_id or payload.get("run_id") != run_id:
+        raise ValueError("market data did not come from this run")
+    if payload.get("evaluation_status") != "ok" or payload.get("official_publication_allowed") is not True:
+        raise ValueError("market data is not ready for official scoring")
 
-    for name, number in (
-        ("value", value),
-        ("previous_close", previous),
-        ("change_pct", change),
+    generated = datetime.fromisoformat(payload["generated_at"])
+    if generated.tzinfo is None or not cutoff <= generated <= now:
+        raise ValueError("market data generation time is invalid")
+    results = payload.get("results")
+    if not isinstance(results, list) or len(results) != 1:
+        raise ValueError("expected one Osaka result")
+    row = results[0]
+    if (
+        not isinstance(row, dict)
+        or row.get("key") != OSAKA_KEY
+        or row.get("status") != "ok"
+        or row.get("usable") is not True
+        or row.get("contract_month_verified") is not True
+        or row.get("manual_review_required") is not False
     ):
-        if (
-            isinstance(number, bool)
-            or not isinstance(number, (int, float))
-            or not math.isfinite(number)
-        ):
-            raise RuntimeError(
-                f"STOP: invalid CME {name}"
-            )
+        raise ValueError("Osaka result is unverified")
+    checked = compare_osaka(row, base_date, trading_date)
+    if row["contract_month"] == trading_date.strftime("%Y-%m"):
+        sq = trading_date.replace(day=8)
+        sq += timedelta(days=(4 - sq.weekday()) % 7)
+        if not is_session(sq):
+            sq = previous_session(sq)
+        if trading_date >= sq:
+            raise ValueError("contract is expired on the futures trading date")
+    for key in ("change", "change_pct"):
+        if type(row.get(key)) not in (int, float) or row[key] != checked[key]:
+            raise ValueError("Osaka price comparison inconsistent")
+    return checked
 
-    if value <= 0 or previous <= 0:
-        raise RuntimeError(
-            "STOP: invalid CME prices"
-        )
 
-    calculated = (value / previous - 1) * 100
+def main():
+    base_date = date.fromisoformat(os.environ["BASE_DATE"])
+    path = Path(os.environ["OSAKA_MARKET_FILE"])
+    if sys.argv[1:] == ["--validate"]:
+        validate_osaka_market(json.loads(path.read_text(encoding="utf-8")), base_date)
+        print("[OSAKA MARKET VALIDATION OK]")
+        return
+    if sys.argv[1:]:
+        raise SystemExit("Usage: market_data_runner.py [--validate]")
 
-    if abs(calculated - change) > 0.01:
-        raise RuntimeError(
-            "STOP: CME percentage inconsistent"
-        )
+    now = datetime.now(JST)
+    trading_date, _ = osaka_window(base_date, now)
+    input_path = os.getenv("OSAKA_FUTURES_FILE")
+    raw = (
+        Path(input_path).read_text(encoding="utf-8")
+        if input_path else os.getenv("OSAKA_FUTURES_JSON")
+    )
+    if not raw:
+        raise SystemExit("STOP: verified Osaka futures input missing")
 
-    if abs(change) >= 5:
-        raise RuntimeError(
-            "STOP: CME large change requires review"
-        )
-
-    validated.update({
-        "key": "nikkei225_futures_cme",
-        "name": "日経225先物（CME）",
-        "category": "futures",
-        "evaluation_base_date": base_date.isoformat(),
-        "evaluation_cutoff_jst": cutoff.isoformat(),
-        "contract_month_verified": False,
-        "contract_month_note": NOTE,
-        "manual_review_required": False,
-        "status": "ok",
-        "usable": True,
-    })
-
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise SystemExit("STOP: Osaka futures input is not valid JSON") from None
+    checked = compare_osaka(data, base_date, trading_date)
+    checked.update(key=OSAKA_KEY, status="ok", usable=True)
     payload = {
         "base_date": base_date.isoformat(),
-        "generated_at": datetime.now(
-            JST
-        ).isoformat(),
+        "generated_at": now.isoformat(),
+        "run_id": market_run_id(),
         "evaluation_status": "ok",
         "official_publication_allowed": True,
-        "results": [validated],
-        "quality_notes": [NOTE],
+        "results": [checked],
     }
-
-    save_json(OFFICIAL_OUTPUT, payload)
-
-    print(
-        "[CME MARKET DATA READY]",
-        f"base_date={base_date}",
-        f"change_pct={change:.4f}",
-        flush=True,
-    )
+    validate_osaka_market(payload, base_date, now)
+    save_json(path, payload)
+    print("[OSAKA MARKET DATA READY]", flush=True)
 
 
 if __name__ == "__main__":

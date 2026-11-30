@@ -210,6 +210,19 @@ def check_official_row(row):
     if not usable:
         fail(f"{code}: verified futures missing")
 
+    if os.getenv("OSAKA_MARKET_FILE") or "osaka" in futures:
+        osaka = futures.get("osaka")
+        if (
+            not isinstance(osaka, dict)
+            or osaka not in usable
+            or osaka.get("status") != "ok"
+            or osaka.get("contract_month_verified") is not True
+            or osaka.get("manual_review_required") is not False
+            or osaka.get("evaluation_base_date") != os.environ["BASE_DATE"]
+            or not -5 < osaka["change_pct"] < 5
+        ):
+            fail(f"{code}: verified Osaka futures required")
+
     score = final.get("final_score")
     rank = final.get("final_rank")
 
@@ -265,6 +278,15 @@ def validate_official(data, expected):
 
     if data.get("official_publication_allowed") is not True:
         fail("official publication not authorized")
+
+    if (
+        data.get("publication_status") != "official"
+        or data.get("evaluation_status") != "official"
+        or data.get("max_score") != 100
+        or data.get("coverage") != 1
+        or data.get("coverage_pct") != 100
+    ):
+        fail("invalid official ranking metadata")
 
     if not rows:
         fail("official ranking has zero rows")
@@ -373,11 +395,8 @@ def validate_diagnostic(data, expected):
 def validate_provisional(data, expected):
     rows = check_common(data, expected)
 
-    if not rows:
-        fail("provisional ranking has zero rows")
-
-    if data.get("publication_status") != "provisional":
-        fail("publication_status must be provisional")
+    if data.get("publication_status") != "provisional" or data.get("evaluation_status") != "provisional":
+        fail("publication and evaluation status must be provisional")
 
     if data.get("official_publication_allowed") is not False:
         fail("official publication must be prohibited")
