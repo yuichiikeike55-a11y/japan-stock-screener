@@ -12,6 +12,33 @@ def stop(message):
     raise SystemExit(f"[STOCK EXPORT STOP] {message}")
 
 
+def write_plugin_ranking(ranking, mode, stocks):
+    """Keep ranking reads small. Individual files retain the full stock metrics."""
+    fields = (
+        "generated_at", "base_date", "publication_status", "official_publication_allowed",
+        "max_score", "coverage_pct", "missing_components", "unique_stock_count",
+    )
+    summary = {key: ranking[key] for key in fields}
+    summary["results"] = [
+        {
+            "code": code,
+            "name": stock["name"],
+            "primary_strategy": stock.get("primary_strategy"),
+            "score": stock["final_evaluation"]["final_score"],
+            "rank": stock["final_evaluation"]["final_rank"],
+        }
+        for code, stock in stocks.items()
+    ]
+    folder = Path("output/plugin")
+    folder.mkdir(parents=True, exist_ok=True)
+    temporary = folder / f".{mode}.json.tmp"
+    temporary.write_text(
+        json.dumps(summary, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(temporary, folder / f"{mode}.json")
+
+
 def main():
     mode = os.getenv("STOCK_EXPORT_MODE", "official")
     if mode not in ("official", "provisional"):
@@ -103,6 +130,8 @@ def main():
     for path in STOCK_DIR.glob("*.json"):
         if re.fullmatch(r"\d{4}", path.stem) and path.stem not in output:
             path.unlink()
+
+    write_plugin_ranking(data, mode, output)
 
     print(
         f"[STOCK JSON EXPORTED] "

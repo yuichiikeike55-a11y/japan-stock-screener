@@ -35,6 +35,12 @@ Yahoo Finance の取得は、対象データの価格と派生値を公開ラン
 
 ## ランキングと個別指標の参照
 
+非公開リポジトリを読むための [Actions API 定義](docs/private-screening-openapi.yml) を用意しています。GitHubのFine-grained tokenは、データリポジトリの **Contents: Read-only** のみに絞り、プラグインの認証を **API Key → Bearer** にします。
+
+1. `getPrivateScreeningRevision` で取得したコミットSHAを、以降すべての `ref` に使います。
+2. `getPrivateScreeningRanking` で正式・暫定の小さいランキングを読み、GitHub Contents APIの `content` をBase64からUTF-8のJSONに復号します。欠損や復号失敗時は取得不可と表示します。
+3. 必要な銘柄だけ `getPrivateStockMetrics` で取得し、正式なら `stocks`、暫定なら `stocks_provisional` を指定します。ランキングの基準日・銘柄コード・公開区分を照合します。セクターも同じコミットと基準日のデータだけを使います。
+
 正式・暫定のランキングから、基準日と公開状態を照合します。プラグインで `getStockMetrics` を使う場合はランキング行、個別レコード、`metrics` の銘柄コード・基準日を照合してください。暫定ランキングでは一致する行の `metrics` を優先できます。暫定個別 JSON を直接参照する場合のパスは `output/stocks_provisional/{code}.json` です。セクター情報も同じ基準日を要求します。18セクターの取得と検証に成功した場合は、暫定ランキングの公開時にも `getSectorIndicesLatest` が参照するセクター情報を同時に更新します。必要な指標が不足している場合は価格を算定不可とします。
 
 最新の確定株式営業日に一致する正式ランキングを優先し、一致する正式がなければ同日の暫定を使います。両方の基準日が古い場合は最新ランキングを利用不可とし、過去の結果を表示する場合はその日付を明記します。`getScreeningHealth` の日付がランキングと異なる場合は、ヘルス情報を鮮度判定に使わないでください。

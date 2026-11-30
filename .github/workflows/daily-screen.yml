@@ -522,7 +522,8 @@ jobs:
 
           git add \
             output/strategy_hits_latest.json \
-            output/sector_indices_latest.json
+            output/sector_indices_latest.json \
+            output/plugin/official.json
 
           git add -A -- ':(glob)output/stocks/[0-9][0-9][0-9][0-9].json'
 
@@ -606,7 +607,7 @@ jobs:
           git config user.email \
             "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add output/strategy_hits_provisional_latest.json
+          git add output/strategy_hits_provisional_latest.json output/plugin/provisional.json
           python - <<'PY'
           import json, subprocess
           from pathlib import Path

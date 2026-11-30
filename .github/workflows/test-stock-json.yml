@@ -90,6 +90,15 @@ jobs:
                       f"STOP: data mismatch {code}"
                   )
 
+          summary = json.loads(Path("output/plugin/official.json").read_text())
+          assert summary["base_date"] == ranking["base_date"]
+          assert summary["unique_stock_count"] == len(results)
+          assert summary["publication_status"] == "official"
+          assert [(row["code"], row["score"], row["rank"]) for row in summary["results"]] == [
+              (str(row["code"]), row["final_evaluation"]["final_score"], row["final_evaluation"]["final_rank"])
+              for row in results
+          ]
+
           print(
               f"[TEST PASSED] "
               f"base_date={ranking['base_date']} "

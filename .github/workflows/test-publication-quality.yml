@@ -23,6 +23,10 @@ jobs:
           import json
           from pathlib import Path
           data = json.loads(Path('output/strategy_hits_provisional_latest.json').read_text())
+          summary = json.loads(Path('output/plugin/provisional.json').read_text())
+          assert summary['base_date'] == data['base_date']
+          assert summary['publication_status'] == 'provisional'
+          assert [row['code'] for row in summary['results']] == [str(row['code']) for row in data['results']]
           for row in data['results']:
               assert json.loads(Path(f"output/stocks_provisional/{row['code']}.json").read_text()) == row
           PY
@@ -47,6 +51,9 @@ jobs:
           STOCK_EXPORT_MODE=provisional python scripts/export_stock_json.py
           python - <<'PY'
           from pathlib import Path
+          import json
           assert not list(Path('output/stocks_provisional').glob('*.json'))
+          summary = json.loads(Path('output/plugin/provisional.json').read_text())
+          assert summary['unique_stock_count'] == 0 and summary['results'] == []
           PY
           git diff --exit-code -- output/stocks output/strategy_hits_latest.json
