@@ -146,7 +146,7 @@ def check_common(data, expected):
     return rows
 
 
-def check_official_row(row):
+def check_official_row(row, current_cash=None):
     code = str(row["code"])
     final = row.get("final_evaluation")
 
@@ -195,33 +195,45 @@ def check_official_row(row):
         fail(f"{code}: sector count != 18")
 
     market = row["market_evaluation"]
-    futures = market.get("futures")
+    cash = market.get("cash_index")
+    if current_cash is not None or cash is not None:
+        from market_data.config import NIKKEI_CASH_KEY, NIKKEI_CASH_SYMBOL
 
-    if not isinstance(futures, dict):
-        fail(f"{code}: futures missing")
-
-    usable = [
-        item for item in futures.values()
-        if isinstance(item, dict)
-        and item.get("usable") is True
-        and item.get("status") in ("ok", "closed")
-        and number(item.get("change_pct"), -1000, 1000)
-    ]
-    if not usable:
-        fail(f"{code}: verified futures missing")
-
-    if os.getenv("OSAKA_MARKET_FILE") or "osaka" in futures:
-        osaka = futures.get("osaka")
         if (
-            not isinstance(osaka, dict)
-            or osaka not in usable
-            or osaka.get("status") != "ok"
-            or osaka.get("contract_month_verified") is not True
-            or osaka.get("manual_review_required") is not False
-            or osaka.get("evaluation_base_date") != os.environ["BASE_DATE"]
-            or not -5 < osaka["change_pct"] < 5
+            not isinstance(cash, dict)
+            or cash.get("key") != NIKKEI_CASH_KEY
+            or cash.get("symbol") != NIKKEI_CASH_SYMBOL
+            or cash.get("source") not in ("yahoo_finance", "manual")
+            or cash.get("base_date") != os.environ["BASE_DATE"]
+            or not number(cash.get("change_pct"), -5, 5)
+            or abs(cash["change_pct"]) >= 5
+            or "futures" in market
         ):
-            fail(f"{code}: verified Osaka futures required")
+            fail(f"{code}: verified cash index required")
+        try:
+            previous_date = date.fromisoformat(cash["previous_date"])
+            if previous_date >= date.fromisoformat(cash["base_date"]):
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            fail(f"{code}: invalid cash index previous date")
+        fields = ("key", "symbol", "source", "base_date", "previous_date", "change_pct")
+        if current_cash is not None and any(cash.get(k) != current_cash[k] for k in fields):
+            fail(f"{code}: cash index differs from this run")
+    else:
+        futures = market.get("futures")
+
+        if not isinstance(futures, dict):
+            fail(f"{code}: futures missing")
+
+        usable = [
+            item for item in futures.values()
+            if isinstance(item, dict)
+            and item.get("usable") is True
+            and item.get("status") in ("ok", "closed")
+            and number(item.get("change_pct"), -1000, 1000)
+        ]
+        if not usable:
+            fail(f"{code}: verified futures missing")
 
     score = final.get("final_score")
     rank = final.get("final_rank")
@@ -291,8 +303,17 @@ def validate_official(data, expected):
     if not rows:
         fail("official ranking has zero rows")
 
+    current_cash = None
+    if market_path := os.getenv("CASH_MARKET_FILE"):
+        from market_data_runner import validate_cash_market
+
+        try:
+            current_cash = validate_cash_market(read_file(Path(market_path)), date.fromisoformat(expected))
+        except (ValueError, TypeError, KeyError, OverflowError) as error:
+            fail(f"cash index validation failed: {error}")
+
     for row in rows:
-        check_official_row(row)
+        check_official_row(row, current_cash)
 
     print(
         "OFFICIAL VALIDATION PASSED:",

@@ -13,7 +13,7 @@ import yfinance as yf
 import urllib.request
 from bs4 import BeautifulSoup
 
-from market_data_runner import validate_osaka_market
+from market_data_runner import validate_cash_market
 
 JST = ZoneInfo("Asia/Tokyo")
 
@@ -3318,10 +3318,10 @@ def score_market_condition_15(
       25MA上向き率  3点
       値上がり率    2点
 
-    大阪取引所の日経225先物：6点
+    日経225現物指数：6点
 
     市場内部9点は診断情報として保持する。
-    大阪先物未検証の場合、正式15点は評価停止する。
+    現物指数未検証の場合、正式15点は評価停止する。
     """
 
     def stopped(reason, internal=None, **details):
@@ -3338,8 +3338,7 @@ def score_market_condition_15(
             result["market_score_breakdown"] = {
                 **internal["breakdown"],
                 "internal": internal["score"],
-                "futures": None,
-                "osaka_futures": None,
+                "nikkei225_cash_index": None,
             }
 
         result.update(details)
@@ -3532,7 +3531,7 @@ def score_market_condition_15(
         )
 
     if market_data_path is None:
-        market_data_path = os.getenv("OSAKA_MARKET_FILE")
+        market_data_path = os.getenv("CASH_MARKET_FILE")
         if not market_data_path:
             return stopped("market_data_file_missing", internal=internal)
 
@@ -3577,30 +3576,30 @@ def score_market_condition_15(
         )
 
     try:
-        osaka = validate_osaka_market(market_data, date.fromisoformat(expected_date))
+        cash_index = validate_cash_market(market_data, date.fromisoformat(expected_date))
     except (ValueError, KeyError, TypeError, OverflowError) as error:
-        return stopped("osaka_data_unverified", internal=internal, error=str(error))
+        return stopped("cash_index_data_unverified", internal=internal, error=str(error))
 
-    change_pct = osaka["change_pct"]
+    change_pct = cash_index["change_pct"]
 
     if change_pct >= 1.0:
-        osaka_score = 6
+        cash_index_score = 6
     elif change_pct >= 0.5:
-        osaka_score = 5
+        cash_index_score = 5
     elif change_pct >= 0.0:
-        osaka_score = 4
+        cash_index_score = 4
     elif change_pct >= -0.5:
-        osaka_score = 2
+        cash_index_score = 2
     elif change_pct >= -1.0:
-        osaka_score = 1
+        cash_index_score = 1
     else:
-        osaka_score = 0
+        cash_index_score = 0
 
     # --------------------------------------------------------
     # 7. 地合い15点
     # --------------------------------------------------------
 
-    total = internal_score + osaka_score
+    total = internal_score + cash_index_score
 
     if not 0 <= total <= 15:
         return stopped(
@@ -3627,21 +3626,15 @@ def score_market_condition_15(
         "market_score_breakdown": {
             **internal["breakdown"],
             "internal": internal_score,
-            "futures": osaka_score,
-            "osaka_futures": osaka_score,
+            "nikkei225_cash_index": cash_index_score,
         },
-        "futures": {
-            "osaka": {
-                "usable": osaka["usable"],
-                "status": osaka["status"],
-                "change_pct": change_pct,
-                "as_of": osaka["quote_datetime"],
-                "evaluation_base_date": expected_date,
-                "trading_date": osaka["trading_date"],
-                "contract_month": osaka["contract_month"],
-                "contract_month_verified": osaka["contract_month_verified"],
-                "manual_review_required": osaka["manual_review_required"],
-            },
+        "cash_index": {
+            "key": cash_index["key"],
+            "symbol": cash_index["symbol"],
+            "source": cash_index["source"],
+            "base_date": cash_index["base_date"],
+            "previous_date": cash_index["previous_date"],
+            "change_pct": change_pct,
         },
         "evaluation_status": "ok",
         "stop_reason": None,
@@ -5080,14 +5073,9 @@ def main():
     )
 
     print(
-        "futures:",
+        "Nikkei 225 cash index:",
         market_breakdown.get(
-            "futures"
-        ),
-        "/6",
-        "osaka:",
-        market_breakdown.get(
-            "osaka_futures"
+            "nikkei225_cash_index"
         ),
         "/6",
     )

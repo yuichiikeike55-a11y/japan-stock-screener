@@ -12,10 +12,13 @@ CME:
 
 import json
 import os
+from datetime import timedelta
 from pathlib import Path
 
 import pandas as pd
 import yfinance as yf
+
+from market_data.config import NIKKEI_CASH_KEY, NIKKEI_CASH_SYMBOL
 
 
 def _prepare_dataframe(symbol, df):
@@ -132,3 +135,38 @@ def fetch_verified_osaka_futures(
         )
 
     return data
+
+
+def fetch_nikkei_cash_closes(previous_date, base_date):
+    """Read unadjusted daily closes for the two completed Tokyo sessions."""
+    ticker = yf.Ticker(NIKKEI_CASH_SYMBOL)
+    history = ticker.history(
+        start=previous_date.isoformat(),
+        end=(base_date + timedelta(days=1)).isoformat(),
+        interval="1d",
+        auto_adjust=False,
+        raise_errors=True,
+        timeout=15,
+    )
+    metadata = ticker.history_metadata
+    if (
+        metadata.get("symbol") != NIKKEI_CASH_SYMBOL
+        or metadata.get("instrumentType") != "INDEX"
+        or metadata.get("exchangeTimezoneName") != "Asia/Tokyo"
+    ):
+        raise ValueError("unexpected Yahoo index identity")
+    if history.index.tz is None or "Close" not in history:
+        raise ValueError("Yahoo daily close or timezone missing")
+    dates = list(history.index.tz_convert("Asia/Tokyo").date)
+    if dates != [previous_date, base_date]:
+        raise ValueError("Yahoo close dates do not match the requested sessions")
+    return {
+        "key": NIKKEI_CASH_KEY,
+        "symbol": NIKKEI_CASH_SYMBOL,
+        "source": "yahoo_finance",
+        "previous_date": previous_date.isoformat(),
+        "base_date": base_date.isoformat(),
+        "previous_close": float(history["Close"].iloc[0]),
+        "close": float(history["Close"].iloc[1]),
+        "official_closes_verified": True,
+    }

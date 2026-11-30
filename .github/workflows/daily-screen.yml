@@ -138,9 +138,9 @@ jobs:
                   f"base_date={base_date.isoformat()}\n"
               )
               f.write(f"run_mode={mode}\n")
-          market_file = os.path.join(os.environ["RUNNER_TEMP"], "osaka_market.json")
+          market_file = os.path.join(os.environ["RUNNER_TEMP"], "nikkei_cash_market.json")
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
-              f.write(f"OSAKA_MARKET_FILE={market_file}\n")
+              f.write(f"CASH_MARKET_FILE={market_file}\n")
           print("RUN_MODE:", mode)
 
           print("JST today:", today)
@@ -156,18 +156,19 @@ jobs:
             validate_screening_output.py
 
 
-      - name: Update verified Osaka futures
+      - name: Update verified Nikkei 225 cash closes
         id: market_update
         if: steps.date.outputs.run_mode == 'morning'
         continue-on-error: true
         env:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
-          OSAKA_FUTURES_JSON: ${{ secrets.OSAKA_FUTURES_JSON }}
+          NIKKEI_CASH_JSON: ${{ secrets.NIKKEI_CASH_JSON }}
+          NIKKEI_YAHOO_PUBLICATION_ALLOWED: ${{ vars.NIKKEI_YAHOO_PUBLICATION_ALLOWED }}
         run: |
           umask 077
           python market_data_runner.py
 
-      - name: Validate Osaka market data
+      - name: Validate Nikkei 225 cash index
         id: market_validation
         if: steps.date.outputs.run_mode == 'morning' && steps.market_update.outcome == 'success'
         continue-on-error: true
@@ -175,33 +176,6 @@ jobs:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
         run: python market_data_runner.py --validate
 
-      - name: Diagnose CME reference market data
-        id: reference_diagnostic
-        if: steps.date.outputs.run_mode == 'morning'
-        continue-on-error: true
-        env:
-          BASE_DATE: ${{ steps.date.outputs.base_date }}
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          import subprocess
-          import sys
-
-          path = Path("output/market_data_reference_latest.json")
-          if not path.is_file():
-              print("[REFERENCE SKIPPED] No reference JSON")
-          else:
-              data = json.loads(path.read_text(encoding="utf-8"))
-              if data.get("base_date") != os.environ["BASE_DATE"]:
-                  print("[REFERENCE SKIPPED] Reference base date mismatch")
-              else:
-                  subprocess.run(
-                      [sys.executable, "market_reference_diagnostic.py"],
-                      check=True,
-                  )
-          PY
       - name: Update 18 sector indices
         id: sector_update
         continue-on-error: true

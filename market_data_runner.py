@@ -9,7 +9,8 @@ from zoneinfo import ZoneInfo
 import exchange_calendars as xcals
 import pandas as pd
 
-from market_data.osaka_comparison import compare_osaka, OSAKA_KEY
+from market_data.providers import fetch_nikkei_cash_closes
+from market_data.validators import validate_nikkei_cash_closes
 
 JST = ZoneInfo("Asia/Tokyo")
 CME_SYMBOL = "NKD=F"
@@ -129,23 +130,17 @@ def save_json(path, payload):
             temporary.unlink()
 
 
-def osaka_window(base_date, now):
-    """Fail closed across gaps where the OSE comparison needs its own calendar."""
+def cash_window(base_date, now):
     if not is_session(base_date) or previous_session(now.date()) != base_date:
         raise ValueError("base date is not the latest completed stock session")
-    trading_date = next_session(base_date)
-    ordinary_gap = 3 if base_date.weekday() == 4 else 1
-    if (trading_date - base_date).days != ordinary_gap:
-        raise ValueError("holiday or year-end gap requires an independently verified session calendar")
-    cutoff = datetime.combine(trading_date, EVALUATION_TIME, tzinfo=JST)
-    end = datetime.combine(trading_date, time(18), tzinfo=JST)
-    if not cutoff <= now < end:
-        raise ValueError("outside the Osaka morning evaluation window")
-    return trading_date, cutoff
+    cutoff = datetime.combine(now.date(), EVALUATION_TIME, tzinfo=JST)
+    if not cutoff <= now < datetime.combine(now.date(), time(18), tzinfo=JST):
+        raise ValueError("outside the cash index morning evaluation window")
+    return previous_session(base_date), cutoff
 
 
 def market_run_id():
-    run_id = os.getenv("OSAKA_MARKET_RUN_ID")
+    run_id = os.getenv("CASH_MARKET_RUN_ID")
     if run_id:
         return run_id
     run_id = os.getenv("GITHUB_RUN_ID")
@@ -153,84 +148,87 @@ def market_run_id():
     return f"{run_id}:{attempt}" if run_id and attempt else None
 
 
-def validate_osaka_market(payload, base_date, now=None):
+def check_cash_closes(row, base_date, previous_date):
+    change = validate_nikkei_cash_closes(row, base_date, previous_date)
+    cal = calendar()
+    for field, session in (("close_at", base_date), ("previous_close_at", previous_date)):
+        stamp = datetime.fromisoformat(row[field])
+        if stamp.tzinfo is None or stamp != cal.session_close(pd.Timestamp(session)):
+            raise ValueError("cash index timestamp is not the scheduled session close")
+    return change
+
+
+def validate_cash_market(payload, base_date, now=None):
     now = now if now is not None else datetime.now(JST)
-    trading_date, cutoff = osaka_window(base_date, now)
+    previous_date, cutoff = cash_window(base_date, now)
+    run_id = market_run_id()
     if not isinstance(payload, dict) or payload.get("base_date") != base_date.isoformat():
         raise ValueError("market base date mismatch")
-    run_id = market_run_id()
     if not run_id or payload.get("run_id") != run_id:
         raise ValueError("market data did not come from this run")
     if payload.get("evaluation_status") != "ok" or payload.get("official_publication_allowed") is not True:
         raise ValueError("market data is not ready for official scoring")
-
     generated = datetime.fromisoformat(payload["generated_at"])
     if generated.tzinfo is None or not cutoff <= generated <= now:
         raise ValueError("market data generation time is invalid")
-    results = payload.get("results")
-    if not isinstance(results, list) or len(results) != 1:
-        raise ValueError("expected one Osaka result")
-    row = results[0]
-    if (
-        not isinstance(row, dict)
-        or row.get("key") != OSAKA_KEY
-        or row.get("status") != "ok"
-        or row.get("usable") is not True
-        or row.get("contract_month_verified") is not True
-        or row.get("manual_review_required") is not False
-    ):
-        raise ValueError("Osaka result is unverified")
-    checked = compare_osaka(row, base_date, trading_date)
-    if row["contract_month"] == trading_date.strftime("%Y-%m"):
-        sq = trading_date.replace(day=8)
-        sq += timedelta(days=(4 - sq.weekday()) % 7)
-        if not is_session(sq):
-            sq = previous_session(sq)
-        if trading_date >= sq:
-            raise ValueError("contract is expired on the futures trading date")
-    for key in ("change", "change_pct"):
-        if type(row.get(key)) not in (int, float) or row[key] != checked[key]:
-            raise ValueError("Osaka price comparison inconsistent")
-    return checked
+
+    row = payload["cash_index"]
+    change = check_cash_closes(row, base_date, previous_date)
+    if type(row.get("change_pct")) not in (int, float) or row["change_pct"] != change:
+        raise ValueError("cash index price comparison inconsistent")
+    return row
 
 
 def main():
     base_date = date.fromisoformat(os.environ["BASE_DATE"])
-    path = Path(os.environ["OSAKA_MARKET_FILE"])
+    path = Path(os.environ["CASH_MARKET_FILE"])
     if sys.argv[1:] == ["--validate"]:
-        validate_osaka_market(json.loads(path.read_text(encoding="utf-8")), base_date)
-        print("[OSAKA MARKET VALIDATION OK]")
+        validate_cash_market(json.loads(path.read_text(encoding="utf-8")), base_date)
+        print("[CASH MARKET VALIDATION OK]")
         return
     if sys.argv[1:]:
         raise SystemExit("Usage: market_data_runner.py [--validate]")
 
-    now = datetime.now(JST)
-    trading_date, _ = osaka_window(base_date, now)
-    input_path = os.getenv("OSAKA_FUTURES_FILE")
-    raw = (
-        Path(input_path).read_text(encoding="utf-8")
-        if input_path else os.getenv("OSAKA_FUTURES_JSON")
-    )
-    if not raw:
-        raise SystemExit("STOP: verified Osaka futures input missing")
+    previous_date, _ = cash_window(base_date, datetime.now(JST))
+    row = None
+    if os.getenv("NIKKEI_YAHOO_PUBLICATION_ALLOWED") == "true":
+        try:
+            row = fetch_nikkei_cash_closes(previous_date, base_date)
+            cal = calendar()
+            row.update(
+                derived_publication_allowed=True,
+                close_at=cal.session_close(pd.Timestamp(base_date)).isoformat(),
+                previous_close_at=cal.session_close(pd.Timestamp(previous_date)).isoformat(),
+            )
+            check_cash_closes(row, base_date, previous_date)
+        except Exception as error:
+            print(f"Yahoo cash index unavailable ({type(error).__name__}); checking manual input")
+            row = None
 
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        raise SystemExit("STOP: Osaka futures input is not valid JSON") from None
-    checked = compare_osaka(data, base_date, trading_date)
-    checked.update(key=OSAKA_KEY, status="ok", usable=True)
+    if row is None:
+        raw = os.getenv("NIKKEI_CASH_JSON")
+        if not raw:
+            raise SystemExit("STOP: verified Nikkei cash index input missing")
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            raise SystemExit("STOP: invalid Nikkei cash index JSON") from None
+        if not isinstance(row, dict) or row.get("source") != "manual":
+            raise SystemExit("STOP: manual cash index source required")
+
+    row["change_pct"] = check_cash_closes(row, base_date, previous_date)
+    now = datetime.now(JST)
     payload = {
         "base_date": base_date.isoformat(),
         "generated_at": now.isoformat(),
         "run_id": market_run_id(),
         "evaluation_status": "ok",
         "official_publication_allowed": True,
-        "results": [checked],
+        "cash_index": row,
     }
-    validate_osaka_market(payload, base_date, now)
+    validate_cash_market(payload, base_date, now)
     save_json(path, payload)
-    print("[OSAKA MARKET DATA READY]", flush=True)
+    print("[CASH MARKET DATA READY]", flush=True)
 
 
 if __name__ == "__main__":

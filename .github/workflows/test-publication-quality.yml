@@ -14,7 +14,7 @@ jobs:
           python-version: '3.11'
       - run: python -m py_compile screener.py scripts/export_stock_json.py validate_screening_output.py
       - run: pip install pandas numpy exchange-calendars requests beautifulsoup4 yfinance
-      - run: python -m unittest test_publication_gate test_market_stale_regression test_osaka_comparison test_osaka_publication test_cme_plan_a
+      - run: python -m unittest test_publication_gate test_market_stale_regression test_osaka_comparison test_cash_index_publication test_cme_plan_a
       - name: Verify provisional export against committed ranking
         run: |
           export BASE_DATE=$(python -c "import json; print(json.load(open('output/strategy_hits_provisional_latest.json'))['base_date'])")

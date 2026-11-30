@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from datetime import date
-from market_data_runner import validate_osaka_market
+from market_data_runner import validate_cash_market
 from unittest.mock import patch
 import pandas as pd
 import numpy as np
@@ -13,7 +13,7 @@ import numpy as np
 # Execute the actual scoring function without importing downloader side effects.
 tree = ast.parse(Path("screener.py").read_text(encoding="utf-8"))
 node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "score_market_condition_15")
-namespace = dict(pd=pd, np=np, os=os, json=json, Path=Path, date=date, validate_osaka_market=validate_osaka_market)
+namespace = dict(pd=pd, np=np, os=os, json=json, Path=Path, date=date, validate_cash_market=validate_cash_market)
 exec(compile(ast.Module(body=[node], type_ignores=[]), "screener.py", "exec"), namespace)
 score = namespace["score_market_condition_15"]
 
