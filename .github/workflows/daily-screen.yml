@@ -666,6 +666,7 @@ jobs:
         if: always()
         env:
           REF: ${{ github.ref }}
+          PUBLISH: ${{ inputs.publish }}
           READY: ${{ steps.publication.outcome }}
           EXPORT: ${{ steps.stock_export.outcome }}
           OFFICIAL: ${{ steps.official_publish.outcome }}
@@ -674,7 +675,7 @@ jobs:
           PROVISIONAL_EXPORT: ${{ steps.provisional_stock_export.outcome }}
         run: |
           set -euo pipefail
-          if [[ "$REF" != "refs/heads/main" ]]; then
+          if [[ "$PUBLISH" != "true" || "$REF" != "refs/heads/main" ]]; then
             if [[ "$READY" == "success" && "$EXPORT" == "success" ]]; then
               echo "[TEST PASSED] Official output validated; no push"
             elif [[ "$PROVISIONAL_VALIDATION" == "success" && "$PROVISIONAL_EXPORT" == "success" ]]; then
