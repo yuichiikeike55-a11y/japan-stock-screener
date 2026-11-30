@@ -391,6 +391,12 @@ jobs:
           if ranking["base_date"] != base_date:
               raise SystemExit("STOP: ranking date mismatch")
 
+          paths = Path("output/stocks")
+          expected_names = {f"{stock['code']}.json" for stock in results}
+          actual_names = {path.name for path in paths.glob("[0-9][0-9][0-9][0-9].json")}
+          if actual_names != expected_names:
+              raise SystemExit("STOP: official stock JSON set mismatch")
+
           for stock in results:
               code = str(stock["code"])
               path = Path(f"output/stocks/{code}.json")
@@ -499,32 +505,7 @@ jobs:
             output/strategy_hits_latest.json \
             output/sector_indices_latest.json
 
-          python - <<'PY'
-          import json
-          import subprocess
-          from pathlib import Path
-
-          ranking = json.loads(
-              Path("output/strategy_hits_latest.json")
-              .read_text(encoding="utf-8")
-          )
-
-          paths = [
-              f"output/stocks/{stock['code']}.json"
-              for stock in ranking["results"]
-          ]
-
-          if not paths:
-              raise SystemExit("STOP: no stock JSON")
-
-          subprocess.run(
-              ["git", "add", "--", *paths],
-              check=True
-          )
-
-          print(f"[STOCK JSON STAGED] {len(paths)} files")
-          PY
-            
+          git add -A -- ':(glob)output/stocks/[0-9][0-9][0-9][0-9].json'
 
           if git diff --cached --quiet; then
             echo "[OFFICIAL RESULTS] No changes to commit"

@@ -100,10 +100,9 @@ def main():
         )
         os.replace(temporary, path)
 
-    if mode == "provisional":
-        for path in STOCK_DIR.glob("*.json"):
-            if re.fullmatch(r"\d{4}", path.stem) and path.stem not in output:
-                path.unlink()
+    for path in STOCK_DIR.glob("*.json"):
+        if re.fullmatch(r"\d{4}", path.stem) and path.stem not in output:
+            path.unlink()
 
     print(
         f"[STOCK JSON EXPORTED] "
