@@ -539,6 +539,8 @@ jobs:
         shell: bash
         env:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
+          SECTOR_UPDATE: ${{ steps.sector_update.outcome }}
+          SECTOR_VALIDATION: ${{ steps.sector_validation.outcome }}
         run: |
           set -euo pipefail
 
@@ -619,6 +621,12 @@ jobs:
               )
           PY
             git add output/sector_indices_provisional_latest.json
+          fi
+
+          # Sector data has its own validation and can be current even when
+          # the market score is unavailable or intentionally skipped.
+          if [[ "$SECTOR_UPDATE" == "success" && "$SECTOR_VALIDATION" == "success" ]]; then
+            git add -- output/sector_indices_latest.json
           fi
 
           if git diff --cached --quiet; then
