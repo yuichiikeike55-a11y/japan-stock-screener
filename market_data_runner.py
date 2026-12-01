@@ -1,6 +1,7 @@
 
 import json
 import os
+import re
 import sys
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -160,6 +161,7 @@ def market_run_id():
 
 
 def check_nikkei(row, base_date, cutoff):
+    day_at = datetime.combine(base_date, time(15, 45), tzinfo=JST)
     night_at = datetime.combine(base_date + timedelta(days=1), time(6), tzinfo=JST)
     trading_date = next_session(base_date)
     if (trading_date - base_date).days != (3 if base_date.weekday() == 4 else 1):
@@ -170,15 +172,15 @@ def check_nikkei(row, base_date, cutoff):
         or row.get("source") not in ("nikkei", "jpx", "manual")
         or not isinstance(row.get("source_name"), str) or not row["source_name"].strip()
         or row.get("contract_id_verified") is not True
-        or not isinstance(row.get("contract_id"), str) or not row["contract_id"].strip()
-        or row.get("comparison_symbol") != "^N225"
-        or row.get("comparison_source") not in ("yahoo_finance", "manual")
+        or not isinstance(row.get("contract_id"), str)
+        or not re.fullmatch(r"(?:[0-9]{4}-(?:03|06|09|12)|[0-9]{9})", row["contract_id"])
+        or row.get("comparison_contract_id") != row["contract_id"]
         or row.get("comparison_date") != base_date.isoformat()
         or datetime.fromisoformat(row["close_at"]) != night_at
-        or datetime.fromisoformat(row["comparison_close_at"]) != calendar().session_close(pd.Timestamp(base_date))
+        or datetime.fromisoformat(row["comparison_close_at"]) != day_at
         or night_at > cutoff
     ):
-        raise ValueError("Nikkei overnight futures or cash close is unverified")
+        raise ValueError("Nikkei futures closing session or contract is unverified")
 
 
 def check_component(key, row, base_date, cutoff, generated):
@@ -192,10 +194,10 @@ def check_component(key, row, base_date, cutoff, generated):
     if not cutoff <= observed <= generated:
         raise ValueError(f"{key}: retrieval time invalid")
     price(row["close"])
-    if key == "nikkei_basis":
+    if key == "nikkei_overnight_return":
         check_nikkei(row, base_date, cutoff)
         if abs((price(row["close"]) / price(row["comparison_close"]) - 1) * 100) >= 5:
-            raise ValueError("Nikkei basis requires manual review")
+            raise ValueError("Nikkei overnight return requires manual review")
     else:
         (previous, previous_at), (latest, close_at) = us_sessions(cutoff, key == "vix")
         if (
@@ -272,7 +274,7 @@ def collect_us(key, base_date, cutoff):
     return row
 
 
-def collect_nikkei(base_date, cutoff, yahoo_allowed):
+def collect_nikkei(base_date):
     row = json.loads(os.getenv("NIKKEI_OVERNIGHT_JSON") or "{}")
     if not isinstance(row, dict) or row.get("base_date") != base_date.isoformat():
         raise ValueError("verified Nikkei overnight input missing")
@@ -280,20 +282,10 @@ def collect_nikkei(base_date, cutoff, yahoo_allowed):
     fields = (
         "base_date", "trading_date", "product", "source", "source_name",
         "contract_id", "contract_id_verified", "close", "close_at",
-        "comparison_close", "comparison_symbol", "comparison_source",
+        "comparison_close", "comparison_contract_id",
         "comparison_date", "comparison_close_at", "official_close_verified", "publication_allowed",
     )
-    row = {key: row[key] for key in fields if key in row}
-    if "comparison_close" not in row and yahoo_allowed:
-        row["comparison_close"], = fetch_index_closes("^N225", [base_date])
-        row.update(
-            comparison_symbol="^N225", comparison_source="yahoo_finance",
-            comparison_date=base_date.isoformat(),
-            comparison_close_at=calendar().session_close(pd.Timestamp(base_date)).isoformat(),
-        )
-    if row.get("comparison_source") == "yahoo_finance" and not yahoo_allowed:
-        raise ValueError("Yahoo publication permission required")
-    return row
+    return {key: row[key] for key in fields if key in row}
 
 
 def main():
@@ -311,8 +303,8 @@ def main():
     rows = {}
     for key in COMPONENTS:
         try:
-            if key == "nikkei_basis":
-                row = collect_nikkei(base_date, cutoff, yahoo_allowed)
+            if key == "nikkei_overnight_return":
+                row = collect_nikkei(base_date)
             elif yahoo_allowed:
                 row = collect_us(key, base_date, cutoff)
             else:

@@ -27,9 +27,9 @@ class TestExternalMarketPublication(unittest.TestCase):
             "product": "OSE_NIKKEI_225_FUTURES_LARGE", "source": "manual",
             "source_name": "synthetic fixture", "contract_id": "2026-12",
             "contract_id_verified": True, "close": 60010,
-            "close_at": "2026-11-28T06:00:00+09:00", "comparison_close": 60070.75,
-            "comparison_symbol": "^N225", "comparison_source": "manual",
-            "comparison_date": "2026-11-27", "comparison_close_at": "2026-11-27T15:30:00+09:00",
+            "close_at": "2026-11-28T06:00:00+09:00", "comparison_close": 60230,
+            "comparison_contract_id": "2026-12",
+            "comparison_date": "2026-11-27", "comparison_close_at": "2026-11-27T15:45:00+09:00",
             "official_close_verified": True, "publication_allowed": True,
         }
         self.metrics = pd.DataFrame({
@@ -125,14 +125,14 @@ class TestExternalMarketPublication(unittest.TestCase):
         validator.validate_official(ranking, self.base_date.isoformat())
         stock = ranking["results"][0]
         self.assertEqual(stock["final_evaluation"]["max_score"], 100)
-        self.assertEqual(stock["final_evaluation"]["final_score"], 97.9)
-        self.assertEqual(stock["market_evaluation"]["market_score"], 12.9)
+        self.assertEqual(stock["final_evaluation"]["final_score"], 97.7)
+        self.assertEqual(stock["market_evaluation"]["market_score"], 12.66)
         market = stock["market_evaluation"]
-        self.assertEqual(market["external_score_100"], 65)
-        self.assertEqual(market["external_score_6"], 3.9)
+        self.assertEqual(market["external_score_100"], 61)
+        self.assertEqual(market["external_score_6"], 3.66)
         self.assertEqual(market["external_market_condition"], "強気")
-        self.assertEqual(market["external_components"]["nikkei_basis"]["score"], 50)
-        self.assertAlmostEqual(market["external_components"]["nikkei_basis"]["basis_pct"], -0.10113075)
+        self.assertEqual(market["external_components"]["nikkei_overnight_return"]["score"], 40)
+        self.assertAlmostEqual(market["external_components"]["nikkei_overnight_return"]["change_pct"], -0.36526648)
         self.assertAlmostEqual(sum(row["weight"] for row in market["external_components"].values()), 1)
         self.assertNotIn("futures", stock["market_evaluation"])
         self.export("official")
@@ -179,7 +179,7 @@ class TestExternalMarketPublication(unittest.TestCase):
                 self.assertIsNone(evaluation["market_score"])
                 self.assertIsNone(evaluation["external_score_6"])
                 self.assertEqual(evaluation["external_coverage_pct"], 60)
-                self.assertEqual(evaluation["external_missing_components"], ["nikkei_basis"])
+                self.assertEqual(evaluation["external_missing_components"], ["nikkei_overnight_return"])
                 self.assertFalse(evaluation["official_publication_allowed"])
                 self.run_screener()
                 ranking = json.loads((self.output / "strategy_hits_provisional_latest.json").read_text())
@@ -230,3 +230,18 @@ class TestExternalMarketPublication(unittest.TestCase):
                               (24.99, 50), (25, 25), (29.99, 25), (30, 0)):
             with self.subTest(level=level):
                 self.assertEqual(vix_points(level), points)
+
+    def test_nikkei_requires_same_contract_and_day_session_close(self):
+        for overrides in (
+            {"comparison_contract_id": "2027-03"},
+            {"contract_id": "期近", "comparison_contract_id": "期近"},
+            {"comparison_contract_id": None, "comparison_symbol": "^N225"},
+            {"comparison_close_at": "2026-11-27T15:30:00+09:00"},
+        ):
+            with self.subTest(overrides=overrides), patch.dict(
+                os.environ, NIKKEI_OVERNIGHT_JSON=json.dumps(dict(self.input, **overrides)),
+            ):
+                with self.assertRaises(SystemExit):
+                    runner.main()
+                payload = json.loads(self.market.read_text())
+                self.assertEqual(payload["external_missing_components"], ["nikkei_overnight_return"])

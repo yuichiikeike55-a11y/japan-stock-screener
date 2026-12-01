@@ -3,7 +3,7 @@ Free Japan stock 25MA pullback screener
 
 ## 朝の外部地合い
 
-朝7時（日本時間）は、日経225夜間先物の確定終値と直近の日経225現物確定終値の乖離率、S&P500・NASDAQ総合・NYダウ・SOXの確定終値の騰落率、VIX確定水準を使用します。重みは順に40・20・15・10・10・5%です。外部判定は `market_evaluation.external_market_condition`、内部地合いを含む判定は `market_evaluation.market_condition` を参照します。必須データが欠ける場合は正式採点を停止します。夕方は従来どおり地合いを省略します。
+朝7時（日本時間）は、大阪取引所の日経225先物ラージの同一限月の日中終値（15:45）から夜間終値（翌朝6:00）までの騰落率、S&P500・NASDAQ総合・NYダウ・SOXの確定終値の騰落率、VIX確定水準を使用します。重みは順に40・20・15・10・10・5%です。外部判定は `market_evaluation.external_market_condition`、内部地合いを含む判定は `market_evaluation.market_condition` を参照します。必須データが欠ける場合は正式採点を停止します。夕方は従来どおり地合いを省略します。
 
 Yahoo Finance の取得は、対象データの価格と派生値を公開ランキングに掲載する許諾を確認できた場合に限り、非公開データリポジトリのActions変数 `EXTERNAL_YAHOO_PUBLICATION_ALLOWED` を `true` にして有効化します。自動化した夜間先物の取得元は未確定です。公開利用が認められた夜間終値を入手できた場合は、非公開データリポジトリのActionsシークレット `NIKKEI_OVERNIGHT_JSON` を使用します。
 
@@ -18,12 +18,16 @@ Yahoo Finance の取得は、対象データの価格と派生値を公開ラン
   "contract_id_verified": false,
   "close": null,
   "close_at": "2026-12-01T06:00:00+09:00",
+  "comparison_close": null,
+  "comparison_close_at": "2026-11-30T15:45:00+09:00",
+  "comparison_date": "2026-11-30",
+  "comparison_contract_id": "",
   "official_close_verified": false,
   "publication_allowed": false
 }
 ```
 
-`source_name` は実際の取得元を、`contract_id` は確認できた限月（例 `2026-12`）または出所が明示する期近契約の識別子を入れます。出所で対象・終値・契約を確認し、価格と派生値を公開できる場合に該当フラグを `true` にします。現物終値は許諾済みのYahoo Financeから取得できます。手動で指定する場合は、`comparison_close`、`comparison_symbol: "^N225"`、`comparison_source: "manual"`、`comparison_date`（株式評価基準日）、`comparison_close_at`（現物取引の引け日時）を追加し、公開許諾と終値確認を両方の価格について行います。比較式は「夜間先物終値 ÷ 現物指数終値 − 1」です。出所が表示する先物前日比は採点に使いません。
+`source_name` は実際の取得元を、`contract_id` は確認できた限月（例 `2026-12`）または9桁の大阪取引所の銘柄コード（例 `161120018`）を入れます。出所で対象・終値・契約を確認し、価格と派生値を公開できる場合に該当フラグを `true` にします。日中と夜間の限月・契約識別子が一致することを確認し、`comparison_contract_id` と `contract_id` に同じ識別子を指定します。比較式は「（夜間先物終値 ÷ 直前の日中先物終値 − 1）×100」です。外部地合いの先物枠は `nikkei_overnight_return` に記録します。自動取得先が確定するまで、チャットで受け取った夜間終値はチャット内の朝の参考評価に使えます。
 
 ## 非公開リポジトリでの実行
 

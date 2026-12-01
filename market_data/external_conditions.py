@@ -4,7 +4,7 @@ from decimal import Decimal
 
 # (display name, Yahoo ticker, integer percentage weight)
 COMPONENTS = {
-    "nikkei_basis": ("日経225夜間先物・現物終値乖離率", None, 40),
+    "nikkei_overnight_return": ("日経225先物 夜間騰落率", None, 40),
     "sp500": ("S&P500", "^GSPC", 20),
     "nasdaq": ("NASDAQ総合指数", "^IXIC", 15),
     "dow": ("NYダウ", "^DJI", 10),
@@ -56,11 +56,10 @@ def score_external(rows):
             measures = {"level": float(close)}
         else:
             rate = (close / price(row["comparison_close"]) - 1) * 100
-            if key == "nikkei_basis" and abs(rate) >= 5:
-                raise ValueError("Nikkei basis requires manual review")
+            if key == "nikkei_overnight_return" and abs(rate) >= 5:
+                raise ValueError("Nikkei overnight return requires manual review")
             points = index_points(rate)
-            field = "basis_pct" if key == "nikkei_basis" else "change_pct"
-            measures = {field: float(rate)}
+            measures = {"change_pct": float(rate)}
         weighted += points * weight
         scored[key] = {
             **row, **measures, "name": name, "score": points, "weight": float(weight),
