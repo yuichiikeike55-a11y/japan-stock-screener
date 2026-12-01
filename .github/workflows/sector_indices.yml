@@ -65,42 +65,29 @@ jobs:
 
           calendar = xcals.get_calendar("XTKS")
 
+          now = datetime.now(ZoneInfo("Asia/Tokyo"))
+          today = pd.Timestamp(now.date())
+          latest_session = calendar.date_to_session(today, direction="previous")
+          if calendar.session_close(latest_session) > now:
+              latest_session = calendar.previous_session(latest_session)
+
           if manual:
               target = pd.Timestamp(manual)
 
               if target.strftime("%Y-%m-%d") != manual:
-                  raise ValueError(
-                      "Invalid manual BASE_DATE format"
-                  )
+                  raise ValueError("Invalid manual BASE_DATE format")
+
+              if target > latest_session:
+                  raise RuntimeError(f"Manual BASE_DATE {manual} has not closed.")
 
               if not calendar.is_session(target):
-                  raise RuntimeError(
-                      f"Manual BASE_DATE {manual} "
-                      "is not a TSE trading session."
-                  )
-
-              base_date = manual
-              print("Manual trading date:", base_date)
-
+                  raise RuntimeError(f"Manual BASE_DATE {manual} is not a TSE trading session.")
           else:
-              today = datetime.now(
-                  ZoneInfo("Asia/Tokyo")
-              ).date()
+              target = latest_session
 
-              target = pd.Timestamp(today)
-
-              if calendar.is_session(target):
-                  session = target
-              else:
-                  session = calendar.date_to_session(
-                      target,
-                      direction="previous"
-                  )
-
-              base_date = session.strftime("%Y-%m-%d")
-
-              print("JST date:", today)
-              print("TSE trading date:", base_date)
+          base_date = target.strftime("%Y-%m-%d")
+          print("JST date:", now.date())
+          print("TSE trading date:", base_date)
 
           with open(
               os.environ["GITHUB_OUTPUT"],
