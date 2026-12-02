@@ -5,7 +5,7 @@
   "proxy_type": "ETF",
   "source": "yfinance",
   "base_date": "2026-12-01",
-  "generated_at": "2026-12-01T02:52:32.153237+00:00",
+  "generated_at": "2026-12-02T06:00:10.290598+00:00",
   "history": [
     {
       "date": "2025-09-03",
@@ -2404,8 +2404,8 @@
       "open": 46880.0,
       "high": 47500.0,
       "low": 46640.0,
-      "close": 46640.0,
-      "volume": 21.0
+      "close": 47260.0,
+      "volume": 31.0
     }
   ]
 }
