@@ -16,6 +16,10 @@ on:
         description: Execution mode (auto, morning, evening)
         type: string
         default: auto
+      official_base_85:
+        description: Publish verified stock scores before the chat market add-on
+        type: boolean
+        default: false
       publish:
         description: Write validated data to the private repository
         type: boolean
@@ -177,7 +181,7 @@ jobs:
 
       - name: Update verified external market data
         id: market_update
-        if: steps.date.outputs.run_mode == 'morning'
+        if: '!inputs.official_base_85 && steps.date.outputs.run_mode == ''morning'''
         continue-on-error: true
         env:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
@@ -271,7 +275,7 @@ jobs:
         continue-on-error: true
         env:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
-          SCREENER_RUN_MODE: ${{ steps.date.outputs.run_mode }}
+          SCREENER_RUN_MODE: ${{ inputs.official_base_85 && 'evening' || steps.date.outputs.run_mode }}
           SCREENER_SECTOR_UPDATE_FAILED: ${{ (steps.sector_update.outcome != 'success' || steps.sector_validation.outcome != 'success') && '1' || '0' }}
           SCREENER_MARKET_UPDATE_FAILED: ${{ (steps.market_update.outcome != 'success' || steps.market_validation.outcome != 'success') && '1' || '0' }}
         run: |
@@ -562,6 +566,7 @@ jobs:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
           SECTOR_UPDATE: ${{ steps.sector_update.outcome }}
           SECTOR_VALIDATION: ${{ steps.sector_validation.outcome }}
+          OFFICIAL_BASE_85: ${{ inputs.official_base_85 }}
         run: |
           set -euo pipefail
 
@@ -650,6 +655,50 @@ jobs:
           # the market score is unavailable or intentionally skipped.
           if [[ "$SECTOR_UPDATE" == "success" && "$SECTOR_VALIDATION" == "success" ]]; then
             git add -- output/sector_indices_latest.json
+          fi
+
+          if [[ "$OFFICIAL_BASE_85" == "true" && "$SECTOR_VALIDATION" == "success" && "$SECTOR_UPDATE" == "success" ]]; then
+            python - <<'PY'
+          import json
+          from pathlib import Path
+
+          root = Path("output")
+          ranking = json.loads((root / "strategy_hits_provisional_latest.json").read_text())
+          if ranking["max_score"] != 85 or ranking["missing_components"] != ["market"]:
+              raise SystemExit("STOP: official 85 requires all four stock scoring components")
+
+          metadata = {
+              "score_model": "base_85_market_addon_15",
+              "publication_status": "official",
+              "evaluation_status": "official",
+              "official_publication_allowed": True,
+              "max_score": 85,
+              "market_max_score": 15,
+          }
+
+          def save(path, data):
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+
+          directory = root / "stocks_base_85"
+          directory.mkdir(exist_ok=True)
+          for file in directory.glob("[0-9][0-9][0-9][0-9].json"):
+              file.unlink()
+          for row in ranking["results"]:
+              final = row["final_evaluation"]
+              for key in ("normalized_score", "final_rank", "uncapped_rank", "missing_components",
+                          "missing_reasons", "market_exclusion_reason", "coverage", "coverage_pct"):
+                  final.pop(key, None)
+              final.update(metadata)
+              save(directory / (row["code"] + ".json"), row)
+
+          official = {key: ranking[key] for key in ("base_date", "generated_at", "unique_stock_count", "results")}
+          official.update(metadata)
+          save(root / "strategy_hits_base_85_latest.json", official)
+          PY
+            git add output/strategy_hits_base_85_latest.json
+            git add -A -- output/stocks_base_85
+            echo "[OFFICIAL 85 RESULTS VERIFIED] ${BASE_DATE}"
           fi
 
           if git diff --cached --quiet; then
