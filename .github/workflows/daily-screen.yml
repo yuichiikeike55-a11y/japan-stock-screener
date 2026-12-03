@@ -660,12 +660,54 @@ jobs:
           if [[ "$OFFICIAL_BASE_85" == "true" && "$SECTOR_VALIDATION" == "success" && "$SECTOR_UPDATE" == "success" ]]; then
             python - <<'PY'
           import json
+          import subprocess
+          from datetime import date, timedelta
           from pathlib import Path
+
+          import exchange_calendars as xcals
+          import pandas as pd
 
           root = Path("output")
           ranking = json.loads((root / "strategy_hits_provisional_latest.json").read_text())
           if ranking["max_score"] != 85 or ranking["missing_components"] != ["market"]:
               raise SystemExit("STOP: official 85 requires all four stock scoring components")
+
+          ranking_path = root / "strategy_hits_base_85_latest.json"
+          base_date = date.fromisoformat(ranking["base_date"])
+          calendar = xcals.get_calendar("XTKS")
+          previous_dates = [
+              day.date().isoformat()
+              for day in calendar.sessions_in_range(
+                  pd.Timestamp(base_date - timedelta(days=30)),
+                  pd.Timestamp(base_date - timedelta(days=1)),
+              )[-2:][::-1]
+          ]
+          prior_hits = {}
+          if previous_dates:
+              commits = subprocess.check_output(
+                  ["git", "log", "--format=%H", "HEAD", "--", str(ranking_path)],
+                  text=True,
+              ).splitlines()
+              for commit in commits:
+                  snapshot = subprocess.run(
+                      ["git", "show", f"{commit}:{ranking_path}"],
+                      capture_output=True, text=True, encoding="utf-8",
+                  )
+                  if snapshot.returncode:
+                      continue
+                  previous = json.loads(snapshot.stdout)
+                  day = previous.get("base_date")
+                  if (
+                      day in previous_dates
+                      and day not in prior_hits
+                      and previous.get("publication_status") == "official"
+                      and previous.get("official_publication_allowed") is True
+                      and previous.get("score_model") == "base_85_market_addon_15"
+                      and previous.get("max_score") == 85
+                  ):
+                      prior_hits[day] = {stock["code"] for stock in previous["results"]}
+                  if len(prior_hits) == len(previous_dates):
+                      break
 
           metadata = {
               "score_model": "base_85_market_addon_15",
@@ -689,12 +731,24 @@ jobs:
               for key in ("normalized_score", "final_rank", "uncapped_rank", "missing_components",
                           "missing_reasons", "market_exclusion_reason", "coverage", "coverage_pct"):
                   final.pop(key, None)
+              days = 1
+              for day in previous_dates:
+                  if row["code"] not in prior_hits.get(day, set()):
+                      break
+                  days += 1
+              final["consecutive_hit_days"] = days
+              final["consecutive_hit_bonus"] = days - 1
+              final["final_score"] = round(
+                  min(85, final["base_score"] + final["multi_strategy_bonus"] + days - 1), 1
+              )
               final.update(metadata)
               save(directory / (row["code"] + ".json"), row)
 
+          ranking["results"].sort(key=lambda row: row["final_evaluation"]["final_score"], reverse=True)
           official = {key: ranking[key] for key in ("base_date", "generated_at", "unique_stock_count", "results")}
           official.update(metadata)
-          save(root / "strategy_hits_base_85_latest.json", official)
+          official["consecutive_hit_history_dates"] = [day for day in previous_dates if day in prior_hits]
+          save(ranking_path, official)
           PY
             git add output/strategy_hits_base_85_latest.json
             git add -A -- output/stocks_base_85
