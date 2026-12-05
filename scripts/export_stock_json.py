@@ -12,9 +12,41 @@ def stop(message):
     raise SystemExit(f"[STOCK EXPORT STOP] {message}")
 
 
+def write_plugin_ranking(ranking, mode, stocks):
+    """Keep ranking reads small. Individual files retain the full stock metrics."""
+    fields = (
+        "generated_at", "base_date", "publication_status", "official_publication_allowed",
+        "max_score", "coverage_pct", "missing_components", "unique_stock_count",
+    )
+    summary = {key: ranking[key] for key in fields}
+    summary["results"] = [
+        {
+            "code": code,
+            "name": stock["name"],
+            "primary_strategy": stock.get("primary_strategy"),
+            "score": stock["final_evaluation"]["final_score"],
+            "rank": stock["final_evaluation"]["final_rank"],
+        }
+        for code, stock in stocks.items()
+    ]
+    folder = Path("output/plugin")
+    folder.mkdir(parents=True, exist_ok=True)
+    temporary = folder / f".{mode}.json.tmp"
+    temporary.write_text(
+        json.dumps(summary, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(temporary, folder / f"{mode}.json")
+
+
 def main():
+    mode = os.getenv("STOCK_EXPORT_MODE", "official")
+    if mode not in ("official", "provisional"):
+        stop("Invalid export mode")
+    RANKING = Path("output/strategy_hits_provisional_latest.json") if mode == "provisional" else globals()["RANKING"]
+    STOCK_DIR = Path("output/stocks_provisional") if mode == "provisional" else globals()["STOCK_DIR"]
     if not RANKING.is_file():
-        stop("正式ランキングJSONがありません")
+        stop(f"{mode} ランキングJSONがありません")
 
     data = json.loads(RANKING.read_text(encoding="utf-8"))
     base_date = data.get("base_date")
@@ -26,17 +58,17 @@ def main():
 
     expected = os.getenv("BASE_DATE")
     if expected and expected != base_date:
-        stop("指定基準日と正式ランキングが不一致です")
+        stop(f"指定基準日と {mode} ランキングが不一致です")
 
     if (
-        data.get("publication_status") != "official"
-        or data.get("evaluation_status") != "official"
-        or data.get("official_publication_allowed") is not True
+        data.get("publication_status") != mode
+        or data.get("evaluation_status") != mode
+        or data.get("official_publication_allowed") is not (mode == "official")
     ):
-        stop("正式公開データではありません")
+        stop(f"{mode} 公開条件が不一致です")
 
     results = data.get("results")
-    if not isinstance(results, list) or not results:
+    if not isinstance(results, list) or (mode == "official" and not results):
         stop("銘柄データがありません")
 
     if data.get("unique_stock_count") != len(results):
@@ -74,8 +106,8 @@ def main():
             stop(f"最終評価欠損: {code}")
 
         if (
-            evaluation.get("evaluation_status") != "ok"
-            or evaluation.get("publication_status") != "official"
+            evaluation.get("evaluation_status") != ("ok" if mode == "official" else "provisional")
+            or evaluation.get("publication_status") != mode
             or evaluation.get("final_score") is None
             or not evaluation.get("final_rank")
         ):
@@ -95,9 +127,15 @@ def main():
         )
         os.replace(temporary, path)
 
+    for path in STOCK_DIR.glob("*.json"):
+        if re.fullmatch(r"\d{4}", path.stem) and path.stem not in output:
+            path.unlink()
+
+    write_plugin_ranking(data, mode, output)
+
     print(
         f"[STOCK JSON EXPORTED] "
-        f"base_date={base_date} count={len(output)}"
+        f"mode={mode} base_date={base_date} count={len(output)}"
     )
 
 

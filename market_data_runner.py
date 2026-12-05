@@ -1,7 +1,8 @@
 
 import json
-import math
 import os
+import re
+import sys
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -9,29 +10,14 @@ from zoneinfo import ZoneInfo
 import exchange_calendars as xcals
 import pandas as pd
 
-from market_data.providers import fetch_yfinance
-from market_data.normalizers import normalize_yfinance
-from market_data.validators import validate_freshness
+from market_data.providers import fetch_index_closes
+from market_data.external_conditions import COMPONENTS, price, score_external
 
 JST = ZoneInfo("Asia/Tokyo")
 CME_SYMBOL = "NKD=F"
 
 EVALUATION_TIME = time(7, 0)
 PRICE_CUTOFF_TIME = time(7, 0)
-MAX_AGE_MINUTES = 180
-
-OFFICIAL_OUTPUT = Path("output/market_data.json")
-REFERENCE_OUTPUT = Path(
-    "output/market_data_reference_latest.json"
-)
-
-NOTE = (
-    "CME continuous futures data used. "
-    "Individual contract month not verified; "
-    "rollover may affect price comparison. "
-    "Annotation only; no score or rank penalty."
-)
-
 
 def calendar():
     return xcals.get_calendar("XTKS")
@@ -73,7 +59,7 @@ def get_dates():
                 "STOP: BASE_DATE is not TSE session"
             )
 
-        evaluation_date = base_date + timedelta(days=1)
+        evaluation_date = next_session(base_date)
     else:
         today = now.date()
 
@@ -145,115 +131,205 @@ def save_json(path, payload):
             temporary.unlink()
 
 
-def main():
-    base_date, cutoff = get_dates()
+def external_window(base_date, now):
+    if not is_session(base_date) or previous_session(now.date()) != base_date:
+        raise ValueError("base date is not the latest completed stock session")
+    cutoff = datetime.combine(now.date(), EVALUATION_TIME, tzinfo=JST)
+    if not cutoff <= now < datetime.combine(now.date(), time(18), tzinfo=JST):
+        raise ValueError("outside the external market morning evaluation window")
+    return cutoff
 
-    current_cutoff, previous_cutoff = (
-        comparison_cutoffs(cutoff)
+
+def us_sessions(cutoff, vix=False):
+    cal = xcals.get_calendar("XNYS")
+    us_day = cutoff.astimezone(ZoneInfo("America/New_York")).date()
+    delay = timedelta(minutes=15 if vix else 0)
+    sessions = cal.sessions_in_range(
+        pd.Timestamp(us_day - timedelta(days=16)), pd.Timestamp(us_day)
     )
-
-    hourly = fetch_yfinance(CME_SYMBOL)
-
-    normalized = normalize_yfinance(
-        CME_SYMBOL,
-        hourly,
-        daily_df=None,
-        cutoff=current_cutoff,
-        previous_session_end=previous_cutoff,
-    )
-
-    validated = validate_freshness(
-        normalized,
-        MAX_AGE_MINUTES,
-        now=cutoff,
-    )
+    completed = [(session.date(), cal.session_close(session) + delay)
+                 for session in sessions if cal.session_close(session) + delay <= cutoff]
+    return completed[-2:]
 
 
-    print(
-        "[CME VALIDATION]",
-        json.dumps(
-            validated,
-            ensure_ascii=False,
-            default=str,
-        ),
-        flush=True,
-    )
+def market_run_id():
+    if run_id := os.getenv("EXTERNAL_MARKET_RUN_ID"):
+        return run_id
+    run_id = os.getenv("GITHUB_RUN_ID")
+    attempt = os.getenv("GITHUB_RUN_ATTEMPT")
+    return f"{run_id}:{attempt}" if run_id and attempt else None
 
-    if validated.get("status") != "ok":
-        raise RuntimeError(
-            "STOP: CME validation failed: "
-            f"status={validated.get('status')}, "
-            f"reason={validated.get('reason')}, "
-            f"age_minutes={validated.get('age_minutes')}"
-        )
 
-    value = validated.get("value")
-    previous = validated.get("previous_close")
-    change = validated.get("change_pct")
-
-    for name, number in (
-        ("value", value),
-        ("previous_close", previous),
-        ("change_pct", change),
+def check_nikkei(row, base_date, cutoff):
+    day_at = datetime.combine(base_date, time(15, 45), tzinfo=JST)
+    night_at = datetime.combine(base_date + timedelta(days=1), time(6), tzinfo=JST)
+    trading_date = next_session(base_date)
+    if (trading_date - base_date).days != (3 if base_date.weekday() == 4 else 1):
+        raise ValueError("holiday gap requires verified overnight session mapping")
+    if (
+        trading_date != cutoff.date() or row.get("trading_date") != trading_date.isoformat()
+        or row.get("product") != "OSE_NIKKEI_225_FUTURES_LARGE"
+        or row.get("source") not in ("nikkei", "jpx", "manual")
+        or not isinstance(row.get("source_name"), str) or not row["source_name"].strip()
+        or row.get("contract_id_verified") is not True
+        or not isinstance(row.get("contract_id"), str)
+        or not re.fullmatch(r"(?:[0-9]{4}-(?:03|06|09|12)|[0-9]{9})", row["contract_id"])
+        or row.get("comparison_contract_id") != row["contract_id"]
+        or row.get("comparison_date") != base_date.isoformat()
+        or datetime.fromisoformat(row["close_at"]) != night_at
+        or datetime.fromisoformat(row["comparison_close_at"]) != day_at
+        or night_at > cutoff
     ):
+        raise ValueError("Nikkei futures closing session or contract is unverified")
+
+
+def check_component(key, row, base_date, cutoff, generated):
+    if (
+        row.get("publication_allowed") is not True
+        or row.get("official_close_verified") is not True
+        or row.get("base_date") != base_date.isoformat()
+    ):
+        raise ValueError(f"{key}: closing data or publication rights unverified")
+    observed = datetime.fromisoformat(row["retrieved_at"])
+    if not cutoff <= observed <= generated:
+        raise ValueError(f"{key}: retrieval time invalid")
+    price(row["close"])
+    if key == "nikkei_overnight_return":
+        check_nikkei(row, base_date, cutoff)
+        if abs((price(row["close"]) / price(row["comparison_close"]) - 1) * 100) >= 5:
+            raise ValueError("Nikkei overnight return requires manual review")
+    else:
+        (previous, previous_at), (latest, close_at) = us_sessions(cutoff, key == "vix")
         if (
-            isinstance(number, bool)
-            or not isinstance(number, (int, float))
-            or not math.isfinite(number)
+            row.get("symbol") != COMPONENTS[key][1] or row.get("source") != "yahoo_finance"
+            or row.get("session_date") != latest.isoformat()
+            or datetime.fromisoformat(row["close_at"]) != close_at
+            or (key != "vix" and (
+                row.get("comparison_date") != previous.isoformat()
+                or datetime.fromisoformat(row["comparison_close_at"]) != previous_at
+            ))
         ):
-            raise RuntimeError(
-                f"STOP: invalid CME {name}"
-            )
+            raise ValueError(f"{key}: US sessions or ticker do not match")
+    if key != "vix":
+        price(row["comparison_close"])
 
-    if value <= 0 or previous <= 0:
-        raise RuntimeError(
-            "STOP: invalid CME prices"
-        )
 
-    calculated = (value / previous - 1) * 100
-
-    if abs(calculated - change) > 0.01:
-        raise RuntimeError(
-            "STOP: CME percentage inconsistent"
-        )
-
-    if abs(change) >= 5:
-        raise RuntimeError(
-            "STOP: CME large change requires review"
-        )
-
-    validated.update({
-        "key": "nikkei225_futures_cme",
-        "name": "日経225先物（CME）",
-        "category": "futures",
-        "evaluation_base_date": base_date.isoformat(),
-        "evaluation_cutoff_jst": cutoff.isoformat(),
-        "contract_month_verified": False,
-        "contract_month_note": NOTE,
-        "manual_review_required": False,
-        "status": "ok",
-        "usable": True,
-    })
-
-    payload = {
-        "base_date": base_date.isoformat(),
-        "generated_at": datetime.now(
-            JST
-        ).isoformat(),
-        "evaluation_status": "ok",
-        "official_publication_allowed": True,
-        "results": [validated],
-        "quality_notes": [NOTE],
+def external_missing(path, expected_date):
+    """Expose only coverage metadata from this run's failed collection."""
+    path = path or os.getenv("EXTERNAL_MARKET_FILE")
+    if not path or not market_run_id():
+        return {}
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+    if (
+        not isinstance(payload, dict) or payload.get("base_date") != expected_date
+        or payload.get("run_id") != market_run_id() or payload.get("evaluation_status") != "stopped"
+    ):
+        return {}
+    missing = payload.get("external_missing_components")
+    if not isinstance(missing, list) or not all(isinstance(key, str) and key in COMPONENTS for key in missing):
+        return {}
+    return {
+        "external_missing_components": missing,
+        "external_coverage_pct": sum(weight for key, (_, _, weight) in COMPONENTS.items() if key not in missing),
     }
 
-    save_json(OFFICIAL_OUTPUT, payload)
 
-    print(
-        "[CME MARKET DATA READY]",
-        f"base_date={base_date}",
-        f"change_pct={change:.4f}",
-        flush=True,
+def validate_external_market(payload, base_date, now=None):
+    now = now if now is not None else datetime.now(JST)
+    cutoff = external_window(base_date, now)
+    run_id = market_run_id()
+    if not isinstance(payload, dict) or payload.get("base_date") != base_date.isoformat():
+        raise ValueError("market base date mismatch")
+    if not run_id or payload.get("run_id") != run_id:
+        raise ValueError("market data did not come from this run")
+    if payload.get("evaluation_status") != "ok" or payload.get("official_publication_allowed") is not True:
+        raise ValueError("external market data is incomplete")
+    generated = datetime.fromisoformat(payload["generated_at"])
+    if not cutoff <= generated <= now:
+        raise ValueError("market data generation time is invalid")
+    rows = payload["components"]
+    if not isinstance(rows, dict) or set(rows) != set(COMPONENTS):
+        raise ValueError("all external market components are required")
+    for key, row in rows.items():
+        check_component(key, row, base_date, cutoff, generated)
+    return score_external(rows)
+
+
+def collect_us(key, base_date, cutoff):
+    symbol = COMPONENTS[key][1]
+    (previous, previous_at), (latest, close_at) = us_sessions(cutoff, key == "vix")
+    sessions = [latest] if key == "vix" else [previous, latest]
+    closes = fetch_index_closes(symbol, sessions)
+    row = {
+        "symbol": symbol, "source": "yahoo_finance", "base_date": base_date.isoformat(),
+        "session_date": latest.isoformat(), "close": closes[-1], "close_at": close_at.isoformat(),
+        "official_close_verified": True, "publication_allowed": True,
+    }
+    if key != "vix":
+        row.update(comparison_close=closes[0], comparison_date=previous.isoformat(),
+                   comparison_close_at=previous_at.isoformat())
+    return row
+
+
+def collect_nikkei(base_date):
+    row = json.loads(os.getenv("NIKKEI_OVERNIGHT_JSON") or "{}")
+    if not isinstance(row, dict) or row.get("base_date") != base_date.isoformat():
+        raise ValueError("verified Nikkei overnight input missing")
+    # Do not carry arbitrary fields from the private input into published JSON.
+    fields = (
+        "base_date", "trading_date", "product", "source", "source_name",
+        "contract_id", "contract_id_verified", "close", "close_at",
+        "comparison_close", "comparison_contract_id",
+        "comparison_date", "comparison_close_at", "official_close_verified", "publication_allowed",
     )
+    return {key: row[key] for key in fields if key in row}
+
+
+def main():
+    base_date = date.fromisoformat(os.environ["BASE_DATE"])
+    path = Path(os.environ["EXTERNAL_MARKET_FILE"])
+    if sys.argv[1:] == ["--validate"]:
+        validate_external_market(json.loads(path.read_text(encoding="utf-8")), base_date)
+        print("[EXTERNAL MARKET VALIDATION OK]")
+        return
+    if sys.argv[1:]:
+        raise SystemExit("Usage: market_data_runner.py [--validate]")
+
+    cutoff = external_window(base_date, datetime.now(JST))
+    yahoo_allowed = os.getenv("EXTERNAL_YAHOO_PUBLICATION_ALLOWED") == "true"
+    rows = {}
+    for key in COMPONENTS:
+        try:
+            if key == "nikkei_overnight_return":
+                row = collect_nikkei(base_date)
+            elif yahoo_allowed:
+                row = collect_us(key, base_date, cutoff)
+            else:
+                continue
+            retrieved = datetime.now(JST)
+            row["retrieved_at"] = retrieved.isoformat()
+            check_component(key, row, base_date, cutoff, retrieved)
+            rows[key] = row
+        except Exception as error:
+            print(f"External component unavailable: {key} ({type(error).__name__})")
+
+    missing = [key for key in COMPONENTS if key not in rows]
+    now = datetime.now(JST)
+    payload = {
+        "base_date": base_date.isoformat(), "generated_at": now.isoformat(),
+        "run_id": market_run_id(), "evaluation_status": "stopped" if missing else "ok",
+        "official_publication_allowed": not missing, "components": rows,
+        "external_missing_components": missing,
+    }
+    if missing:
+        save_json(path, payload)
+        raise SystemExit("STOP: required external components missing: " + ", ".join(missing))
+    validate_external_market(payload, base_date, now)
+    save_json(path, payload)
+    print("[EXTERNAL MARKET DATA READY]", flush=True)
 
 
 if __name__ == "__main__":

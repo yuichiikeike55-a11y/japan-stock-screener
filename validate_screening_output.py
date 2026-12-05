@@ -146,7 +146,7 @@ def check_common(data, expected):
     return rows
 
 
-def check_official_row(row):
+def check_official_row(row, current_external=None):
     code = str(row["code"])
     final = row.get("final_evaluation")
 
@@ -195,20 +195,36 @@ def check_official_row(row):
         fail(f"{code}: sector count != 18")
 
     market = row["market_evaluation"]
-    futures = market.get("futures")
+    if current_external is not None or "external_components" in market:
+        from market_data.external_conditions import score_external
 
-    if not isinstance(futures, dict):
-        fail(f"{code}: futures missing")
+        try:
+            rows = market["external_components"]
+            if any(row["publication_allowed"] is not True for row in rows.values()):
+                raise ValueError("publication not allowed")
+            verified = current_external if current_external is not None else score_external(rows)
+            if any(market.get(key) != value for key, value in verified.items()):
+                raise ValueError("component scores differ")
+            internal = market["market_internal_score"]
+            if not number(internal, 0, 9) or market["market_score"] != internal + verified["external_score_6"]:
+                raise ValueError("total market score differs")
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
+            fail(f"{code}: invalid external market score: {error}")
+    else:
+        futures = market.get("futures")
 
-    usable = [
-        item for item in futures.values()
-        if isinstance(item, dict)
-        and item.get("usable") is True
-        and item.get("status") in ("ok", "closed")
-        and number(item.get("change_pct"), -1000, 1000)
-    ]
-    if not usable:
-        fail(f"{code}: verified futures missing")
+        if not isinstance(futures, dict):
+            fail(f"{code}: futures missing")
+
+        usable = [
+            item for item in futures.values()
+            if isinstance(item, dict)
+            and item.get("usable") is True
+            and item.get("status") in ("ok", "closed")
+            and number(item.get("change_pct"), -1000, 1000)
+        ]
+        if not usable:
+            fail(f"{code}: verified futures missing")
 
     score = final.get("final_score")
     rank = final.get("final_rank")
@@ -266,11 +282,29 @@ def validate_official(data, expected):
     if data.get("official_publication_allowed") is not True:
         fail("official publication not authorized")
 
+    if (
+        data.get("publication_status") != "official"
+        or data.get("evaluation_status") != "official"
+        or data.get("max_score") != 100
+        or data.get("coverage") != 1
+        or data.get("coverage_pct") != 100
+    ):
+        fail("invalid official ranking metadata")
+
     if not rows:
         fail("official ranking has zero rows")
 
+    current_external = None
+    if market_path := os.getenv("EXTERNAL_MARKET_FILE"):
+        from market_data_runner import validate_external_market
+
+        try:
+            current_external = validate_external_market(read_file(Path(market_path)), date.fromisoformat(expected))
+        except (ValueError, TypeError, KeyError, OverflowError) as error:
+            fail(f"external market validation failed: {error}")
+
     for row in rows:
-        check_official_row(row)
+        check_official_row(row, current_external)
 
     print(
         "OFFICIAL VALIDATION PASSED:",
@@ -373,11 +407,8 @@ def validate_diagnostic(data, expected):
 def validate_provisional(data, expected):
     rows = check_common(data, expected)
 
-    if not rows:
-        fail("provisional ranking has zero rows")
-
-    if data.get("publication_status") != "provisional":
-        fail("publication_status must be provisional")
+    if data.get("publication_status") != "provisional" or data.get("evaluation_status") != "provisional":
+        fail("publication and evaluation status must be provisional")
 
     if data.get("official_publication_allowed") is not False:
         fail("official publication must be prohibited")

@@ -3,7 +3,7 @@ import json
 import time
 from io import BytesIO, StringIO
 from pathlib import Path
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -12,6 +12,8 @@ import requests
 import yfinance as yf
 import urllib.request
 from bs4 import BeautifulSoup
+
+from market_data_runner import external_missing, validate_external_market
 
 JST = ZoneInfo("Asia/Tokyo")
 
@@ -3312,14 +3314,14 @@ def score_market_condition_15(
     地合い評価：15点満点
 
     日本市場内部：9点
-      25MA上回り率  3点
+      25MA上回り率  4点
       25MA上向き率  3点
-      値上がり率    3点
+      値上がり率    2点
 
-    CME日経225先物：6点
+    外部地合い総合評価：6点
 
     市場内部9点は診断情報として保持する。
-    CME未検証の場合、正式15点は評価停止する。
+    外部地合い未検証の場合、正式15点は評価停止する。
     """
 
     def stopped(reason, internal=None, **details):
@@ -3328,6 +3330,13 @@ def score_market_condition_15(
             "market_condition": None,
             "evaluation_status": "stopped",
             "stop_reason": reason,
+            "external_score_100": None,
+            "external_score_6": None,
+            "external_market_condition": None,
+            "external_coverage_pct": None,
+            "external_missing_components": None,
+            "external_components": {},
+            "official_publication_allowed": False,
         }
 
         if internal is not None:
@@ -3336,8 +3345,7 @@ def score_market_condition_15(
             result["market_score_breakdown"] = {
                 **internal["breakdown"],
                 "internal": internal["score"],
-                "futures": None,
-                "cme_futures": None,
+                "external": None,
             }
 
         result.update(details)
@@ -3473,17 +3481,13 @@ def score_market_condition_15(
             return 1
         return 0
 
-    above_score = score_three(
-        above_ratio, 65, 50, 40
-    )
+    above_score = 4 if above_ratio >= 70 else 3 if above_ratio >= 65 else 2 if above_ratio >= 50 else 1 if above_ratio >= 40 else 0
 
     up_score = score_three(
         up_ratio, 65, 50, 40
     )
 
-    advancing_score = score_three(
-        advancing_ratio, 60, 50, 40
-    )
+    advancing_score = 2 if advancing_ratio >= 60 else 1 if advancing_ratio >= 50 else 0
 
     internal_score = (
         above_score + up_score + advancing_score
@@ -3524,14 +3528,20 @@ def score_market_condition_15(
     # 4. 正式市場JSON確認
     # --------------------------------------------------------
 
+    if os.getenv("SCREENER_RUN_MODE") == "evening":
+        return stopped("market_intentionally_skipped_evening", internal=internal)
+
     if os.getenv("SCREENER_MARKET_UPDATE_FAILED") == "1":
         return stopped(
             "market_update_or_validation_failed",
             internal=internal,
+            **external_missing(market_data_path, expected_date),
         )
 
     if market_data_path is None:
-        market_data_path = OUTPUT_DIR / "market_data.json"
+        market_data_path = os.getenv("EXTERNAL_MARKET_FILE")
+        if not market_data_path:
+            return stopped("market_data_file_missing", internal=internal)
 
     market_data_path = Path(market_data_path)
 
@@ -3573,97 +3583,12 @@ def score_market_condition_15(
             actual_base_date=market_data.get("base_date"),
         )
 
-    if market_data.get("official_publication_allowed") is not True:
-        return stopped(
-            "market_official_permission_missing",
-            internal=internal,
-        )
+    try:
+        external = validate_external_market(market_data, date.fromisoformat(expected_date))
+    except (ValueError, KeyError, TypeError, OverflowError) as error:
+        return stopped("external_market_unverified", internal=internal, error=str(error))
 
-    results = market_data.get("results")
-
-    if not isinstance(results, list):
-        return stopped(
-            "market_data_results_invalid",
-            internal=internal,
-        )
-
-    # --------------------------------------------------------
-    # 5. CME先物検証
-    # --------------------------------------------------------
-
-    matches = [
-        row for row in results
-        if isinstance(row, dict)
-        and row.get("key") == "nikkei225_futures_cme"
-    ]
-
-    if len(matches) != 1:
-        return stopped(
-            "cme_missing_or_duplicated",
-            internal=internal,
-        )
-
-    cme = matches[0]
-
-    if (
-        cme.get("status") != "ok"
-        or cme.get("usable") is not True
-    ):
-        return stopped(
-            "cme_data_unavailable",
-            internal=internal,
-        )
-
-    if cme.get("evaluation_base_date") != expected_date:
-        return stopped(
-            "cme_base_date_mismatch",
-            internal=internal,
-        )
-
-    if cme.get("manual_review_required") is True:
-        return stopped(
-            "cme_manual_review_required",
-            internal=internal,
-        )
-
-    change_pct = _num(cme, "change_pct")
-
-    if change_pct is None:
-        return stopped(
-            "cme_change_pct_missing",
-            internal=internal,
-        )
-
-    # 異常値は正式採点に使用しない
-    if abs(change_pct) >= 5.0:
-        return stopped(
-            "cme_large_change_requires_review",
-            internal=internal,
-            cme_change_pct=change_pct,
-        )
-
-    # --------------------------------------------------------
-    # 6. CME先物6点
-    # --------------------------------------------------------
-
-    if change_pct >= 1.0:
-        cme_score = 6
-    elif change_pct >= 0.5:
-        cme_score = 5
-    elif change_pct >= 0.0:
-        cme_score = 4
-    elif change_pct >= -0.5:
-        cme_score = 2
-    elif change_pct >= -1.0:
-        cme_score = 1
-    else:
-        cme_score = 0
-
-    # --------------------------------------------------------
-    # 7. 地合い15点
-    # --------------------------------------------------------
-
-    total = internal_score + cme_score
+    total = internal_score + external["external_score_6"]
 
     if not 0 <= total <= 15:
         return stopped(
@@ -3683,26 +3608,16 @@ def score_market_condition_15(
         condition = "very_weak"
 
     return {
-        "market_score": int(total),
+        "market_score": total,
         "market_condition": condition,
         "market_internal_score": internal_score,
         "market_internal": internal["metrics"],
         "market_score_breakdown": {
             **internal["breakdown"],
             "internal": internal_score,
-            "futures": cme_score,
-            "cme_futures": cme_score,
+            "external": external["external_score_6"],
         },
-        "futures": {
-            "cme": {
-                "usable": True,
-                "status": cme.get("status"),
-                "change_pct": change_pct,
-                "as_of": cme.get("as_of"),
-                "evaluation_base_date": expected_date,
-                "contract_month_verified": True,
-            },
-        },
+        **external,
         "evaluation_status": "ok",
         "stop_reason": None,
     }
@@ -5126,7 +5041,7 @@ def main():
         market_breakdown.get(
             "above_ma25"
         ),
-        "/3",
+        "/4",
         "ma25_up:",
         market_breakdown.get(
             "ma25_up"
@@ -5136,18 +5051,13 @@ def main():
         market_breakdown.get(
             "advancing"
         ),
-        "/3",
+        "/2",
     )
 
     print(
-        "futures:",
+        "External market:",
         market_breakdown.get(
-            "futures"
-        ),
-        "/6",
-        "cme:",
-        market_breakdown.get(
-            "cme_futures"
+            "external"
         ),
         "/6",
     )
@@ -5244,11 +5154,13 @@ def main():
     # セクター評価データ読み込み
     # ========================================================
 
-    sector_evaluation_data = (
-        load_sector_evaluation_data(
-            base_date
-        )
-    )
+    if os.getenv("SCREENER_SECTOR_UPDATE_FAILED") == "1":
+        sector_evaluation_data = {
+            "status": "stopped",
+            "reason": "sector_update_or_validation_failed",
+        }
+    else:
+        sector_evaluation_data = load_sector_evaluation_data(base_date)
 
     print()
     print(
@@ -5387,7 +5299,7 @@ def main():
             final_eval.get(
                 "final_score"
             ),
-            "/100",
+            f"/{final_eval.get('max_score', 100)}",
             "rank:",
             final_eval.get(
                 "final_rank"
@@ -5464,18 +5376,6 @@ def main():
             "results": rows,
             **extra,
         }
-
-    # 今回の実行で生成したファイルだけを検証対象にする。
-    # リポジトリに保存済みの正式ランキングは
-    # GitHub上では暫定結果で上書きしない。
-    for filename in (
-        "strategy_hits_latest.json",
-        "strategy_hits_provisional_latest.json",
-        "strategy_hits_diagnostic_latest.json",
-    ):
-        path = OUTPUT_DIR / filename
-        if path.exists():
-            path.unlink()
 
     final_evaluations = [
         stock.get("final_evaluation") or {}
@@ -5564,8 +5464,20 @@ def main():
         )
         return
 
-    if all_provisional:
-        max_score = next(iter(provisional_scores))
+    empty_provisional = not strategy_hits and (
+        market_evaluation["evaluation_status"] != "ok"
+        or sector_evaluation_data.get("status") != "ok"
+    )
+
+    if all_provisional or empty_provisional:
+        if empty_provisional:
+            max_score = 100
+            if market_evaluation["evaluation_status"] != "ok":
+                max_score -= 15
+            if sector_evaluation_data.get("status") != "ok":
+                max_score -= 25
+        else:
+            max_score = next(iter(provisional_scores))
         missing_components = sorted(
             expected_missing_by_score[max_score]
         )
@@ -5643,6 +5555,7 @@ def main():
         build_payload(
             "diagnostic",
             diagnostic_rows,
+            evaluation_status="incomplete",
             incomplete_count=len(diagnostic_rows),
             invalid_stocks=invalid_stocks,
             warnings=[

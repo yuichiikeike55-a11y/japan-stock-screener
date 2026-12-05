@@ -33,9 +33,25 @@ jobs:
         run: |
           python -m py_compile scripts/export_stock_json.py
 
+      - name: Seed stale stock files
+        run: |
+          mkdir -p output/stocks output/stocks_provisional
+          printf '{}\n' > output/stocks/0000.json
+          printf '{}\n' > output/stocks_provisional/0000.json
+          git add -f output/stocks/0000.json
+          git -c user.name=CI -c user.email=ci@example.invalid commit -m "Seed stale official stock fixture"
+
       - name: Export stock JSON
         run: |
           python scripts/export_stock_json.py
+
+      - name: Verify stale deletions are staged for publication
+        run: |
+          git add -A -- ':(glob)output/stocks/[0-9][0-9][0-9][0-9].json'
+          test "$(git diff --cached --diff-filter=D --name-only -- output/stocks/0000.json)" = output/stocks/0000.json
+          test ! -e output/stocks/0000.json
+          test -f output/stocks_provisional/0000.json
+          git diff --exit-code HEAD -- output/strategy_hits_latest.json output/strategy_hits_provisional_latest.json
 
       - name: Verify generated files
         run: |
@@ -53,6 +69,11 @@ jobs:
           if not results:
               raise SystemExit("STOP: no stock results")
 
+          actual = {path.stem for path in Path("output/stocks").glob("[0-9][0-9][0-9][0-9].json")}
+          expected = {str(stock["code"]) for stock in results}
+          if actual != expected:
+              raise SystemExit("STOP: stock JSON set mismatch")
+
           for stock in results:
               code = str(stock["code"])
               path = Path(f"output/stocks/{code}.json")
@@ -68,6 +89,15 @@ jobs:
                   raise SystemExit(
                       f"STOP: data mismatch {code}"
                   )
+
+          summary = json.loads(Path("output/plugin/official.json").read_text())
+          assert summary["base_date"] == ranking["base_date"]
+          assert summary["unique_stock_count"] == len(results)
+          assert summary["publication_status"] == "official"
+          assert [(row["code"], row["score"], row["rank"]) for row in summary["results"]] == [
+              (str(row["code"]), row["final_evaluation"]["final_score"], row["final_evaluation"]["final_rank"])
+              for row in results
+          ]
 
           print(
               f"[TEST PASSED] "
