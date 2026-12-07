@@ -608,6 +608,34 @@ def calculate_rci(series, period):
 
     return float(rci)
 
+def build_daily_volume_profile(high, low, close, volume):
+    """Group 20 completed sessions' volume by their typical prices."""
+    if min(map(len, (high, low, close, volume))) < 20:
+        return None
+
+    width = max(1, int(-(-float(close.iloc[-1]) // 100)))
+    bands = {}
+    for h, l, c, amount in zip(high.tail(20), low.tail(20), close.tail(20), volume.tail(20)):
+        if not (0 < l <= c <= h and 0 <= amount < float("inf") and h < float("inf")):
+            return None
+        if amount == 0:
+            continue
+        lower = int(((h + l + c) / 3) // width) * width
+        band = bands.setdefault(lower, {"lower": lower, "upper": lower + width, "volume": 0, "sessions": 0})
+        band["volume"] += int(amount)
+        band["sessions"] += 1
+
+    if not bands:
+        return None
+
+    return {
+        "method": "daily_typical_price_estimate",
+        "window_sessions": 20,
+        "band_width": width,
+        "bands": [bands[lower] for lower in sorted(bands)],
+    }
+
+
 def calculate_metrics(
     universe,
     price_data,
@@ -921,6 +949,7 @@ def calculate_metrics(
             "base_date": base_date.strftime("%Y-%m-%d"),
             "history_days": history_days,
             "high52_available": high52_available,
+            "daily_volume_profile": build_daily_volume_profile(high, low, close, volume),
             "open": current_open,
             "high": current_high,
             "low": current_low,
