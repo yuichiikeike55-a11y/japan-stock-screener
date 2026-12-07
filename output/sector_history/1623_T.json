@@ -5,7 +5,7 @@
   "proxy_type": "ETF",
   "source": "yfinance",
   "base_date": "2026-12-07",
-  "generated_at": "2026-12-07T22:01:46.486102+00:00",
+  "generated_at": "2026-12-07T23:09:30.934947+00:00",
   "history": [
     {
       "date": "2025-09-09",
