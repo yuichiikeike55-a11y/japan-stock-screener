@@ -179,6 +179,36 @@ def validate_ohlcv(df):
     return x, flags
 
 
+def repair_1629_split_bars(df):
+    # 1629 split 1:500. The provider double-adjusted these two OHLCV bars.
+    # https://nextfunds.jp/news/2026/pd_260330a.html
+    split_ratio = 500
+    prices = ["Open", "High", "Low", "Close"]
+    malformed = {
+        "2026-03-30": [0.566, 0.5796, 0.5282, 0.5676],
+        "2026-03-31": [0.5738, 0.5738, 0.5498, 0.5498],
+    }
+
+    for date, values in malformed.items():
+        session = pd.Timestamp(date)
+        if session not in df.index:
+            continue
+        bar = df.loc[session]
+        if not isinstance(bar, pd.Series):
+            continue
+        volume = float(bar["Volume"])
+        if not math.isfinite(volume) or volume <= 0 or volume % split_ratio:
+            continue
+        if not np.allclose(bar[prices].to_numpy(dtype=float), values, rtol=0, atol=1e-6):
+            continue
+
+        df.loc[session, prices] = (bar[prices] * split_ratio).round(1)
+        df.loc[session, "Volume"] = volume / split_ratio
+        print("[SECTOR SPLIT BAR REPAIRED] 1629.T", date, flush=True)
+
+    return df
+
+
 def download_history(symbol):
     requested = os.environ.get("BASE_DATE", "").strip()
 
@@ -242,6 +272,8 @@ def download_history(symbol):
 
     df.index = df.index.normalize()
     df = df.sort_index()
+    if symbol == "1629.T":
+        df = repair_1629_split_bars(df)
 
     if target is not None:
         df = df.loc[df.index <= target].copy()
