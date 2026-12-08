@@ -139,7 +139,15 @@ jobs:
               start = pd.Timestamp(
                   today - timedelta(days=30)
               )
-              end = pd.Timestamp(today if mode == "evening" and now.hour >= 18 else today - timedelta(days=1))
+              session = pd.Timestamp(today)
+              if (
+                  mode == "evening"
+                  and calendar.is_session(session)
+                  and calendar.session_close(session) <= pd.Timestamp(now)
+              ):
+                  end = session
+              else:
+                  end = pd.Timestamp(today - timedelta(days=1))
 
               sessions = calendar.sessions_in_range(
                   start, end
@@ -204,6 +212,8 @@ jobs:
         continue-on-error: true
         env:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
+          # Allow delayed daily closes to arrive during the scheduled morning run.
+          SECTOR_MAX_ATTEMPTS: ${{ github.event_name == 'schedule' && steps.date.outputs.run_mode == 'morning' && '16' || '3' }}
         run: |
           rm -f output/sector_indices_provisional_latest.json
           python sector_indices.py
