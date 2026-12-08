@@ -692,7 +692,9 @@ def main():
 if __name__ == "__main__":
     import time
 
-    max_attempts = 3
+    max_attempts = int(os.environ.get("SECTOR_MAX_ATTEMPTS", "3"))
+    if max_attempts < 1:
+        raise ValueError("SECTOR_MAX_ATTEMPTS must be positive")
     retry_seconds = 300
 
     for attempt in range(1, max_attempts + 1):
