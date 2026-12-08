@@ -1,0 +1,105 @@
+openapi: 3.1.0
+info:
+  title: Private Japan Stock Screener
+  version: 1.0.0
+servers:
+  - url: https://api.github.com
+security:
+  - githubReadToken: []
+paths:
+  /repos/yuichiikeike55-a11y/japan-stock-screener-data/git/ref/heads/main:
+    get:
+      operationId: getPrivateScreeningRevision
+      description: Get object.sha and pass it as ref to every subsequent screening read.
+      responses:
+        '200':
+          description: Private repository main branch reference.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    type: object
+                    properties:
+                      sha:
+                        type: string
+  /repos/yuichiikeike55-a11y/japan-stock-screener-data/contents/output/plugin/{mode}.json:
+    get:
+      operationId: getPrivateScreeningRanking
+      description: Read the compact official or provisional ranking. Decode Base64 content as UTF-8 JSON.
+      parameters:
+        - name: mode
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [official, provisional]
+        - $ref: '#/components/parameters/revision'
+      responses:
+        '200':
+          $ref: '#/components/responses/file'
+        '404':
+          description: Ranking unavailable or GitHub access denied.
+  /repos/yuichiikeike55-a11y/japan-stock-screener-data/contents/output/{directory}/{code}.json:
+    get:
+      operationId: getPrivateStockMetrics
+      description: Read an individual stock from the ranking mode and revision. Decode Base64 content as UTF-8 JSON.
+      parameters:
+        - name: directory
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [stocks, stocks_provisional]
+        - name: code
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9]{4}$'
+        - $ref: '#/components/parameters/revision'
+      responses:
+        '200':
+          $ref: '#/components/responses/file'
+        '404':
+          description: Stock unavailable in this ranking or GitHub access denied.
+  /repos/yuichiikeike55-a11y/japan-stock-screener-data/contents/output/sector_indices_latest.json:
+    get:
+      operationId: getPrivateSectorIndices
+      description: Read validated sector data. Decode Base64 content as UTF-8 JSON and require the ranking base date.
+      parameters:
+        - $ref: '#/components/parameters/revision'
+      responses:
+        '200':
+          $ref: '#/components/responses/file'
+        '404':
+          description: Sector file unavailable or GitHub access denied.
+components:
+  securitySchemes:
+    githubReadToken:
+      type: http
+      scheme: bearer
+  parameters:
+    revision:
+      name: ref
+      in: query
+      required: true
+      description: Exact commit SHA returned by getPrivateScreeningRevision.
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{40}$'
+  responses:
+    file:
+      description: GitHub Contents API file with Base64-encoded JSON.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [content, encoding]
+            properties:
+              content:
+                type: string
+              encoding:
+                type: string
+                enum: [base64]

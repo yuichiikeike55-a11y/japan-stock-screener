@@ -55,3 +55,7 @@ REQUIRED_OUTPUT_FIELDS = [
     "as_of",
     "status",
 ]
+
+
+NIKKEI_CASH_KEY = "nikkei225_cash_index"
+NIKKEI_CASH_SYMBOL = "^N225"

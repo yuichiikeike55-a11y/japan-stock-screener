@@ -1,6 +1,6 @@
 
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -14,11 +14,13 @@ SYMBOL = "NKD=F"
 
 # テスト専用の仮想日時・仮想価格
 CUTOFF = datetime(2026, 11, 4, 6, 15, tzinfo=JST)
+PREVIOUS_CUTOFF = CUTOFF - timedelta(days=1)
 
 
 def sample_hourly():
     index = pd.DatetimeIndex(
         [
+            "2026-11-03 05:00:00+09:00",
             "2026-11-04 03:00:00+09:00",
             "2026-11-04 04:00:00+09:00",
             "2026-11-04 05:00:00+09:00",
@@ -27,7 +29,7 @@ def sample_hourly():
     )
 
     return pd.DataFrame(
-        {"Close": [50000, 50100, 50200, 50300]},
+        {"Close": [49900, 50000, 50100, 50200, 50300]},
         index=index,
     )
 
@@ -51,6 +53,7 @@ class TestCmePlanA(unittest.TestCase):
             sample_hourly(),
             sample_daily(),
             cutoff=CUTOFF,
+            previous_session_end=PREVIOUS_CUTOFF,
         )
 
         self.assertEqual(result["value"], 50200.0)
@@ -65,6 +68,7 @@ class TestCmePlanA(unittest.TestCase):
             sample_hourly(),
             sample_daily(),
             cutoff=CUTOFF,
+            previous_session_end=PREVIOUS_CUTOFF,
         )
 
         validated = validate_freshness(
@@ -83,6 +87,7 @@ class TestCmePlanA(unittest.TestCase):
             sample_hourly(),
             sample_daily(),
             cutoff=CUTOFF,
+            previous_session_end=PREVIOUS_CUTOFF,
         )
 
         later = datetime(
@@ -105,19 +110,31 @@ class TestCmePlanA(unittest.TestCase):
                 pd.DataFrame(),
                 sample_daily(),
                 cutoff=CUTOFF,
+                previous_session_end=PREVIOUS_CUTOFF,
             )
 
-    def test_missing_daily_data_stops(self):
-        with self.assertRaises(RuntimeError):
+    def test_missing_previous_session_bar_stops(self):
+        with self.assertRaisesRegex(RuntimeError, "comparison hourly data missing"):
             normalize_yfinance(
                 SYMBOL,
-                sample_hourly(),
-                pd.DataFrame(),
+                sample_hourly().iloc[1:],
                 cutoff=CUTOFF,
+                previous_session_end=PREVIOUS_CUTOFF,
             )
 
+    def test_daily_price_is_not_required_for_hourly_comparison(self):
+        result = normalize_yfinance(
+            SYMBOL,
+            sample_hourly(),
+            daily_df=None,
+            cutoff=CUTOFF,
+            previous_session_end=PREVIOUS_CUTOFF,
+        )
+        self.assertEqual(result["previous_close"], 49900)
+        self.assertFalse(result["contract_month_verified"])
+
     def test_no_completed_bar_stops(self):
-        hourly = sample_hourly().iloc[[-1]]
+        hourly = sample_hourly().iloc[[0, -1]]
 
         with self.assertRaises(RuntimeError):
             normalize_yfinance(
@@ -125,6 +142,7 @@ class TestCmePlanA(unittest.TestCase):
                 hourly,
                 sample_daily(),
                 cutoff=CUTOFF,
+                previous_session_end=PREVIOUS_CUTOFF,
             )
 
     def test_future_timestamp_stops(self):
@@ -133,6 +151,7 @@ class TestCmePlanA(unittest.TestCase):
             sample_hourly(),
             sample_daily(),
             cutoff=CUTOFF,
+            previous_session_end=PREVIOUS_CUTOFF,
         )
 
         earlier = datetime(
