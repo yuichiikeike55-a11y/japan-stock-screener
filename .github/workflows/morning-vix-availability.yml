@@ -1,0 +1,95 @@
+name: Morning VIX Availability
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Monday–Friday at 07:00 JST
+    - cron: "0 22 * * 0-4"
+
+permissions:
+  contents: read
+
+jobs:
+  check-vix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install exchange calendar
+        run: python -m pip install exchange-calendars
+
+      - name: Check the Cboe daily close
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python - <<'PY'
+          import csv
+          import io
+          import json
+          import math
+          import os
+          from datetime import datetime, time, timedelta
+          from urllib.error import HTTPError, URLError
+          from urllib.request import urlopen
+          from zoneinfo import ZoneInfo
+
+          import exchange_calendars as xcals
+
+          jst = ZoneInfo("Asia/Tokyo")
+          observed_at = datetime.now(jst)
+          scheduled = os.environ["EVENT_NAME"] == "schedule"
+          cutoff = datetime.combine(observed_at.date(), time(7), jst) if scheduled else observed_at
+          calendar = xcals.get_calendar("XNYS")
+          sessions = calendar.sessions_in_range(
+              cutoff.date() - timedelta(days=14), cutoff.date()
+          )
+          # Allow 15 minutes beyond the core equity close for the VIX close.
+          expected = max(
+              session.date() for session in sessions
+              if calendar.session_close(session) + timedelta(minutes=15) <= cutoff
+          )
+          source = "https://cdn-api.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv"
+          record = {
+              "indicator": "VIX",
+              "source": source,
+              "scheduled_cutoff_jst": cutoff.isoformat() if scheduled else None,
+              "requested_at_jst": observed_at.isoformat(timespec="seconds"),
+              "expected_us_session": expected.isoformat(),
+              "latest_csv_session": None,
+          }
+          try:
+              with urlopen(source, timeout=20) as response:
+                  record["http_status"] = response.status
+                  payload = response.read().decode("utf-8-sig")
+              rows = {}
+              for row in csv.DictReader(io.StringIO(payload)):
+                  prices_date = datetime.strptime(row["DATE"], "%m/%d/%Y").date()
+                  rows[prices_date] = row["CLOSE"]
+              if not rows:
+                  raise ValueError("Empty VIX history")
+              record["latest_csv_session"] = max(rows).isoformat()
+              if expected not in rows:
+                  record["status"] = "expected_session_missing"
+              else:
+                  close = float(rows[expected])
+                  if not math.isfinite(close) or close <= 0:
+                      raise ValueError("Invalid VIX close")
+                  record["status"] = "latest_required_close_found"
+          except HTTPError as error:
+              record.update(status="http_error", http_status=error.code)
+          except (URLError, TimeoutError, OSError) as error:
+              record.update(status="network_error", reason=type(error).__name__)
+          except (KeyError, TypeError, ValueError) as error:
+              record.update(status="invalid_csv", reason=type(error).__name__)
+
+          record["completed_at_jst"] = datetime.now(jst).isoformat(timespec="seconds")
+          report = json.dumps(record, indent=2)
+          print(report)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("## Cboe VIX availability\n\n")
+              summary.write("A scheduled check measures availability at the recorded fetch time.\n\n")
+              summary.write("```json\n" + report + "\n```\n")
+          PY
