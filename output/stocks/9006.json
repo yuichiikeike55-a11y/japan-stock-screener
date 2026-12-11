@@ -1,47 +1,223 @@
 {
-  "strategy": "individual_stock_metrics",
-  "base_date": "2026-10-30",
-  "generated_at": "2026-10-31T06:18:35.794065+00:00",
   "code": "9006",
-  "data": {
+  "name": "京浜急行電鉄",
+  "base_date": "2026-12-10",
+  "metrics": {
     "code": "9006",
     "name": "京浜急行電鉄",
     "market": "プライム（内国株式）",
     "sector17": "運輸・物流",
-    "base_date": "2026-10-30",
-    "history_days": 402,
+    "base_date": "2026-12-10",
+    "history_days": 400,
     "high52_available": true,
-    "open": 1569.5,
-    "high": 1591.5,
-    "low": 1562.0,
-    "close": 1588.5,
-    "previous_open": 1544.5,
-    "previous_high": 1557.0,
-    "previous_low": 1542.5,
-    "previous_close": 1550.5,
-    "ma5": 1571.0,
-    "ma25": 1540.08,
-    "ma75": 1552.6,
-    "ma25_previous": 1538.48,
-    "ma25_slope": 1.599999999999909,
-    "ma25_direction": "up",
-    "rci9": 46.666666666666664,
-    "rci27": 43.98656898656898,
-    "rsi14": 64.83253588516746,
+    "open": 1557.5,
+    "high": 1568.0,
+    "low": 1552.5,
+    "close": 1555.5,
+    "previous_open": 1542.5,
+    "previous_high": 1565.5,
+    "previous_low": 1540.5,
+    "previous_close": 1564.0,
+    "ma5": 1551.3,
+    "ma25": 1578.98,
+    "ma75": 1561.92,
+    "ma25_previous": 1579.86,
+    "ma25_slope": -0.8799999999998818,
+    "ma25_direction": "down",
+    "rci9": 28.333333333333332,
+    "rci27": -60.48534798534799,
+    "rsi14": 40.41237113402062,
     "high52": 1668.0,
-    "high20": 1610.5,
-    "low20": 1496.5,
-    "ma5_gap_pct": 1.1139401654996828,
-    "ma25_gap_pct": 3.143992519869099,
-    "high52_gap_pct": -4.766187050359716,
-    "high20_gap_pct": -1.3660353927351765,
+    "high20": 1650.5,
+    "low20": 1514.5,
+    "ma5_gap_pct": 0.27074066911623174,
+    "ma25_gap_pct": -1.4870359345906858,
+    "high52_gap_pct": -6.744604316546765,
+    "high20_gap_pct": -5.75583156619206,
     "touched_ma25": false,
     "recovered_ma25": false,
-    "avg_turnover_5d": 1651051740.0,
-    "volume": 935000.0,
-    "previous_volume": 1497700.0,
-    "volume_ratio_prev": 0.6242905788876277,
-    "volume_20d_ago": 1336500.0,
-    "volume_ratio_20d": 0.6995884773662552
+    "avg_turnover_5d": 1512027570.0,
+    "volume": 1041000.0,
+    "previous_volume": 825200.0,
+    "volume_ratio_prev": 1.2615123606398448,
+    "volume_20d_ago": 521900.0,
+    "volume_ratio_20d": 1.9946349875455067
+  },
+  "strategy_hits": [
+    {
+      "strategy": "25MA_pullback",
+      "strategy_score_raw": 20,
+      "base_grade_raw": "E",
+      "condition_flags": {
+        "touched_ma25": false,
+        "recovered_ma25": false,
+        "ma25_up": false,
+        "near_ma25": false,
+        "strong_near_ma25": false,
+        "volume_expansion": true,
+        "overheated": false
+      },
+      "grade_reasons": [
+        "出来高増加"
+      ],
+      "strategy_fit_evaluation": {
+        "strategy": "25MA_pullback",
+        "strategy_fit_score": 7.0,
+        "strategy_score_raw": 20.0,
+        "base_grade_raw": "E",
+        "condition_flags": {
+          "touched_ma25": false,
+          "recovered_ma25": false,
+          "ma25_up": false,
+          "near_ma25": false,
+          "strong_near_ma25": false,
+          "volume_expansion": true,
+          "overheated": false
+        },
+        "grade_reasons": [
+          "出来高増加"
+        ],
+        "evaluation_status": "ok",
+        "stop_reason": null
+      }
+    }
+  ],
+  "hit_count": 1,
+  "hit_strategies": [
+    "25MA_pullback"
+  ],
+  "primary_strategy_raw": "25MA_pullback",
+  "secondary_strategies_raw": [],
+  "primary_strategy": "25MA_pullback",
+  "secondary_strategies": [],
+  "strategy_fit_evaluation": {
+    "evaluation_status": "ok",
+    "stop_reason": null,
+    "strategy_fit_score": 7.0,
+    "primary_strategy": "25MA_pullback",
+    "secondary_strategies": [],
+    "evaluated_strategy_count": 1,
+    "hit_count": 1
+  },
+  "technical_evaluation": {
+    "technical_score": 8,
+    "technical_score_breakdown": {
+      "medium_term_trend": 3,
+      "momentum": 2,
+      "high_position": 3
+    },
+    "evaluation_status": "ok",
+    "stop_reason": null
+  },
+  "market_evaluation": {
+    "market_score": 7,
+    "market_condition": "neutral",
+    "market_internal_score": 7,
+    "market_internal": {
+      "above_ma25_ratio": 60.36,
+      "ma25_up_ratio": 54.04,
+      "advancing_ratio": 70.48,
+      "sample_count": 1521,
+      "valid_counts": {
+        "above_ma25": 1521,
+        "ma25_direction": 1521,
+        "advancing": 1521
+      },
+      "coverage": {
+        "above_ma25": 1.0,
+        "ma25_direction": 1.0,
+        "advancing": 1.0
+      },
+      "base_date": "2026-12-10"
+    },
+    "market_score_breakdown": {
+      "above_ma25": 2,
+      "ma25_up": 2,
+      "advancing": 3,
+      "internal": 7,
+      "futures": 0,
+      "cme_futures": 0
+    },
+    "futures": {
+      "cme": {
+        "usable": true,
+        "status": "ok",
+        "change_pct": -3.264021207853529,
+        "as_of": "2026-12-11T07:00:00+09:00",
+        "evaluation_base_date": "2026-12-10",
+        "contract_month_verified": true
+      }
+    },
+    "evaluation_status": "ok",
+    "stop_reason": null
+  },
+  "volume_supply_evaluation": {
+    "volume_supply_score": 6,
+    "supply_condition": "positive",
+    "volume_supply_breakdown": {
+      "volume_ratio_20d": 3,
+      "volume_ratio_prev": 2,
+      "avg_turnover_5d": 1
+    },
+    "volume_supply_metrics": {
+      "volume_ratio_20d": 1.995,
+      "volume_ratio_prev": 1.262,
+      "avg_turnover_5d": 1512027570.0
+    },
+    "evaluation_status": "ok",
+    "stop_reason": null
+  },
+  "sector_evaluation": {
+    "sector_score": 17,
+    "sector_score_breakdown": {
+      "medium_term_trend": 8,
+      "momentum": 3,
+      "high_position": 3,
+      "volume_flow": 0,
+      "relative_rank": 3
+    },
+    "relative_rank": 3,
+    "sector_count": 18,
+    "sector": "運輸・物流",
+    "sector_base_date": "2026-12-10",
+    "data_quality_status": "ok",
+    "data_quality_flags": [],
+    "evaluation_status": "ok",
+    "sector17": "運輸・物流",
+    "normalized_sector": "運輸・物流",
+    "sector_rank_score": 3.8978642120963536,
+    "semiconductor_override": false
+  },
+  "final_evaluation": {
+    "final_score": 45.0,
+    "max_score": 100,
+    "normalized_score": 45.0,
+    "final_rank": "E",
+    "uncapped_rank": "E",
+    "base_score": 45.0,
+    "multi_strategy_bonus": 0,
+    "score_breakdown": {
+      "strategy_fit": 7.0,
+      "sector": 17.0,
+      "technical": 8.0,
+      "market": 7.0,
+      "volume_supply": 6.0
+    },
+    "safety": {
+      "data_quality_warning": false,
+      "strategy_negated": false,
+      "flags": []
+    },
+    "evaluation_status": "ok",
+    "publication_status": "official",
+    "coverage": 1.0,
+    "coverage_pct": 100,
+    "sector_excluded": false,
+    "sector_exclusion_reason": null,
+    "market_excluded": false,
+    "market_exclusion_reason": null,
+    "missing_components": [],
+    "missing_reasons": {},
+    "stop_reason": null
   }
 }

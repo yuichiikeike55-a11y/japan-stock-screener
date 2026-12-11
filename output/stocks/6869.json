@@ -1,47 +1,47 @@
 {
   "code": "6869",
   "name": "シスメックス",
-  "base_date": "2026-12-03",
+  "base_date": "2026-12-10",
   "metrics": {
     "code": "6869",
     "name": "シスメックス",
     "market": "プライム（内国株式）",
     "sector17": "電機・精密",
-    "base_date": "2026-12-03",
+    "base_date": "2026-12-10",
     "history_days": 400,
     "high52_available": true,
-    "open": 2196.5,
-    "high": 2214.5,
-    "low": 2178.0,
-    "close": 2198.5,
-    "previous_open": 2113.0,
-    "previous_high": 2161.0,
-    "previous_low": 2099.0,
-    "previous_close": 2155.0,
-    "ma5": 2160.5,
-    "ma25": 2089.22,
-    "ma75": 1955.5533333333333,
-    "ma25_previous": 2079.58,
-    "ma25_slope": 9.639999999999873,
+    "open": 2180.0,
+    "high": 2240.0,
+    "low": 2179.0,
+    "close": 2236.5,
+    "previous_open": 2199.0,
+    "previous_high": 2221.0,
+    "previous_low": 2177.0,
+    "previous_close": 2209.5,
+    "ma5": 2217.3,
+    "ma25": 2144.84,
+    "ma75": 1977.5533333333333,
+    "ma25_previous": 2133.18,
+    "ma25_slope": 11.66000000000031,
     "ma25_direction": "up",
-    "rci9": 19.999999999999996,
-    "rci27": 83.92857142857143,
-    "rsi14": 63.6466591166478,
-    "high52": 2227.5,
-    "high20": 2227.5,
-    "low20": 1978.5,
-    "ma5_gap_pct": 1.7588521175653682,
-    "ma25_gap_pct": 5.23066024640777,
-    "high52_gap_pct": -1.3019079685746338,
-    "high20_gap_pct": -1.3019079685746338,
+    "rci9": 87.5,
+    "rci27": 85.3021978021978,
+    "rsi14": 59.50617283950618,
+    "high52": 2243.0,
+    "high20": 2243.0,
+    "low20": 2050.5,
+    "ma5_gap_pct": 0.8659180083885776,
+    "ma25_gap_pct": 4.273512243337496,
+    "high52_gap_pct": -0.2897904592064182,
+    "high20_gap_pct": -0.2897904592064182,
     "touched_ma25": false,
     "recovered_ma25": false,
-    "avg_turnover_5d": 5611965350.0,
-    "volume": 2608900.0,
-    "previous_volume": 1872000.0,
-    "volume_ratio_prev": 1.3936431623931624,
-    "volume_20d_ago": 2143300.0,
-    "volume_ratio_20d": 1.2172351047450194
+    "avg_turnover_5d": 3965457220.0,
+    "volume": 2114400.0,
+    "previous_volume": 1249400.0,
+    "volume_ratio_prev": 1.6923323195133664,
+    "volume_20d_ago": 5540500.0,
+    "volume_ratio_20d": 0.381626207021027
   },
   "strategy_hits": [
     {
@@ -58,12 +58,12 @@
         "overheated": false
       },
       "grade_reasons": [
-        "20日高値接近 -1.30%",
-        "52週高値接近 -1.30%",
+        "20日高値接近 -0.29%",
+        "52週高値接近 -0.29%",
         "25MA上向き",
         "終値25MA以上",
         "25MA > 75MA",
-        "前日比出来高 1.39倍"
+        "前日比出来高 1.69倍"
       ],
       "strategy_fit_evaluation": {
         "strategy": "initial_breakout_pullback",
@@ -80,12 +80,12 @@
           "overheated": false
         },
         "grade_reasons": [
-          "20日高値接近 -1.30%",
-          "52週高値接近 -1.30%",
+          "20日高値接近 -0.29%",
+          "52週高値接近 -0.29%",
           "25MA上向き",
           "終値25MA以上",
           "25MA > 75MA",
-          "前日比出来高 1.39倍"
+          "前日比出来高 1.69倍"
         ],
         "evaluation_status": "ok",
         "stop_reason": null
@@ -110,9 +110,9 @@
     "hit_count": 1
   },
   "technical_evaluation": {
-    "technical_score": 14,
+    "technical_score": 15,
     "technical_score_breakdown": {
-      "medium_term_trend": 5,
+      "medium_term_trend": 6,
       "momentum": 5,
       "high_position": 4
     },
@@ -120,13 +120,13 @@
     "stop_reason": null
   },
   "market_evaluation": {
-    "market_score": 12,
-    "market_condition": "strong",
-    "market_internal_score": 6,
+    "market_score": 7,
+    "market_condition": "neutral",
+    "market_internal_score": 7,
     "market_internal": {
-      "above_ma25_ratio": 59.5,
-      "ma25_up_ratio": 41.22,
-      "advancing_ratio": 73.57,
+      "above_ma25_ratio": 60.36,
+      "ma25_up_ratio": 54.04,
+      "advancing_ratio": 70.48,
       "sample_count": 1521,
       "valid_counts": {
         "above_ma25": 1521,
@@ -138,23 +138,23 @@
         "ma25_direction": 1.0,
         "advancing": 1.0
       },
-      "base_date": "2026-12-03"
+      "base_date": "2026-12-10"
     },
     "market_score_breakdown": {
       "above_ma25": 2,
-      "ma25_up": 1,
+      "ma25_up": 2,
       "advancing": 3,
-      "internal": 6,
-      "futures": 6,
-      "cme_futures": 6
+      "internal": 7,
+      "futures": 0,
+      "cme_futures": 0
     },
     "futures": {
       "cme": {
         "usable": true,
         "status": "ok",
-        "change_pct": 1.030590544740706,
-        "as_of": "2026-12-04T07:00:00+09:00",
-        "evaluation_base_date": "2026-12-03",
+        "change_pct": -3.264021207853529,
+        "as_of": "2026-12-11T07:00:00+09:00",
+        "evaluation_base_date": "2026-12-10",
         "contract_month_verified": true
       }
     },
@@ -162,56 +162,56 @@
     "stop_reason": null
   },
   "volume_supply_evaluation": {
-    "volume_supply_score": 7,
-    "supply_condition": "strong",
+    "volume_supply_score": 5,
+    "supply_condition": "positive",
     "volume_supply_breakdown": {
-      "volume_ratio_20d": 2,
-      "volume_ratio_prev": 2,
-      "avg_turnover_5d": 3
+      "volume_ratio_20d": 0,
+      "volume_ratio_prev": 3,
+      "avg_turnover_5d": 2
     },
     "volume_supply_metrics": {
-      "volume_ratio_20d": 1.217,
-      "volume_ratio_prev": 1.394,
-      "avg_turnover_5d": 5611965350.0
+      "volume_ratio_20d": 0.382,
+      "volume_ratio_prev": 1.692,
+      "avg_turnover_5d": 3965457220.0
     },
     "evaluation_status": "ok",
     "stop_reason": null
   },
   "sector_evaluation": {
-    "sector_score": 13,
+    "sector_score": 6,
     "sector_score_breakdown": {
       "medium_term_trend": 4,
-      "momentum": 5,
-      "high_position": 2,
+      "momentum": 2,
+      "high_position": 0,
       "volume_flow": 0,
-      "relative_rank": 2
+      "relative_rank": 0
     },
-    "relative_rank": 6,
+    "relative_rank": 13,
     "sector_count": 18,
     "sector": "電機・精密",
-    "sector_base_date": "2026-12-03",
+    "sector_base_date": "2026-12-10",
     "data_quality_status": "ok",
     "data_quality_flags": [],
     "evaluation_status": "ok",
     "sector17": "電機・精密",
     "normalized_sector": "電機・精密",
-    "sector_rank_score": 5.652748187511879,
+    "sector_rank_score": -1.5107330453652477,
     "semiconductor_override": false
   },
   "final_evaluation": {
-    "final_score": 81.0,
+    "final_score": 68.0,
     "max_score": 100,
-    "normalized_score": 81.0,
-    "final_rank": "A",
-    "uncapped_rank": "A",
-    "base_score": 81.0,
+    "normalized_score": 68.0,
+    "final_rank": "C",
+    "uncapped_rank": "C",
+    "base_score": 68.0,
     "multi_strategy_bonus": 0,
     "score_breakdown": {
       "strategy_fit": 35.0,
-      "sector": 13.0,
-      "technical": 14.0,
-      "market": 12.0,
-      "volume_supply": 7.0
+      "sector": 6.0,
+      "technical": 15.0,
+      "market": 7.0,
+      "volume_supply": 5.0
     },
     "safety": {
       "data_quality_warning": false,
