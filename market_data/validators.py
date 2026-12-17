@@ -4,8 +4,12 @@
 CME先物の確定済み1時間足を評価する。
 """
 
+import math
 from datetime import datetime, timedelta
+from decimal import Decimal
 from zoneinfo import ZoneInfo
+
+from market_data.config import NIKKEI_CASH_KEY, NIKKEI_CASH_SYMBOL
 
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -114,3 +118,30 @@ def validate_freshness(
     )
 
     return result
+
+
+def validate_nikkei_cash_closes(row, base_date, previous_date):
+    if (
+        not isinstance(row, dict)
+        or row.get("key") != NIKKEI_CASH_KEY
+        or row.get("symbol") != NIKKEI_CASH_SYMBOL
+        or row.get("source") not in ("yahoo_finance", "manual")
+    ):
+        raise ValueError("unverified Nikkei 225 cash index identity or source")
+    if row.get("base_date") != base_date.isoformat() or row.get("previous_date") != previous_date.isoformat():
+        raise ValueError("cash index close dates do not match the stock sessions")
+    if row["source"] == "manual" and (not isinstance(row.get("source_name"), str) or not row["source_name"].strip()):
+        raise ValueError("manual cash index source name required")
+    if row.get("official_closes_verified") is not True:
+        raise ValueError("confirmed cash index closes required")
+    if row.get("derived_publication_allowed") is not True:
+        raise ValueError("permission to publish derived cash index data required")
+
+    close, previous = row.get("close"), row.get("previous_close")
+    for price in (close, previous):
+        if type(price) not in (int, float) or not math.isfinite(price) or price <= 0:
+            raise ValueError("invalid cash index close")
+    rate = (Decimal(str(close)) / Decimal(str(previous)) - 1) * 100
+    if abs(rate) >= 5:
+        raise ValueError("cash index move requires manual review")
+    return float(rate)
