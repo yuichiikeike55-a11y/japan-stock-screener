@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-21T22:40:07.261056+00:00",
+  "generated_at": "2026-12-21T23:12:09.834452+00:00",
   "publication_status": "provisional",
   "requested_base_date": "2026-12-21",
   "sector_count": 18,
@@ -11,92 +11,92 @@
     {
       "sector": "食品",
       "symbol": "1617.T",
-      "error": "1617.T: BASE_DATE Close missing; raw_ohlcv={'Open': 46900.0, 'High': 47100.0, 'Low': 46730.0, 'Close': nan, 'Volume': 90.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     },
     {
       "sector": "エネルギー資源",
       "symbol": "1618.T",
-      "error": "1618.T: BASE_DATE Close missing; raw_ohlcv={'Open': 30200.0, 'High': 30650.0, 'Low': 30200.0, 'Close': nan, 'Volume': 266.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     },
     {
       "sector": "建設・資材",
       "symbol": "1619.T",
-      "error": "1619.T: BASE_DATE Close missing; raw_ohlcv={'Open': 43870.0, 'High': 44080.0, 'Low': 43500.0, 'Close': nan, 'Volume': 176.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     },
     {
       "sector": "素材・化学",
       "symbol": "1620.T",
-      "error": "1620.T: BASE_DATE Close missing; raw_ohlcv={'Open': 37620.0, 'High': 37810.0, 'Low': 37430.0, 'Close': nan, 'Volume': 68.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     },
     {
       "sector": "医薬品",
       "symbol": "1621.T",
-      "error": "1621.T: BASE_DATE Close missing; raw_ohlcv={'Open': 33590.0, 'High': 33900.0, 'Low': 33400.0, 'Close': nan, 'Volume': 438.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     },
     {
       "sector": "自動車・輸送機",
       "symbol": "1622.T",
-      "error": "1622.T: BASE_DATE Close missing; raw_ohlcv={'Open': 36770.0, 'High': 37390.0, 'Low': 36700.0, 'Close': nan, 'Volume': 319.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     },
     {
       "sector": "鉄鋼・非鉄",
       "symbol": "1623.T",
-      "error": "1623.T: BASE_DATE Close missing; raw_ohlcv={'Open': 44140.0, 'High': 45000.0, 'Low': 43900.0, 'Close': nan, 'Volume': 2011.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     },
     {
       "sector": "機械",
       "symbol": "1624.T",
-      "error": "1624.T: BASE_DATE Close missing; raw_ohlcv={'Open': 74810.0, 'High': 76880.0, 'Low': 74810.0, 'Close': nan, 'Volume': 202.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     },
     {
       "sector": "電機・精密",
       "symbol": "1625.T",
-      "error": "1625.T: BASE_DATE Close missing; raw_ohlcv={'Open': 58740.0, 'High': 59350.0, 'Low': 58000.0, 'Close': nan, 'Volume': 2021.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     },
     {
       "sector": "情報通信・サービスその他",
       "symbol": "1626.T",
-      "error": "1626.T: BASE_DATE Close missing; raw_ohlcv={'Open': 48960.0, 'High': 49800.0, 'Low': 48960.0, 'Close': nan, 'Volume': 180.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     },
     {
       "sector": "電力・ガス",
       "symbol": "1627.T",
-      "error": "1627.T: BASE_DATE Close missing; raw_ohlcv={'Open': 12350.0, 'High': 12465.0, 'Low': 12350.0, 'Close': nan, 'Volume': 545.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     },
     {
       "sector": "運輸・物流",
       "symbol": "1628.T",
-      "error": "1628.T: BASE_DATE Close missing; raw_ohlcv={'Open': 22965.0, 'High': 23180.0, 'Low': 22965.0, 'Close': nan, 'Volume': 339.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     },
     {
       "sector": "商社・卸売",
       "symbol": "1629.T",
-      "error": "1629.T: BASE_DATE Close missing; raw_ohlcv={'Open': 268.0, 'High': 272.6000061035156, 'Low': 268.0, 'Close': nan, 'Volume': 163020.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     },
     {
       "sector": "小売",
       "symbol": "1630.T",
-      "error": "1630.T: BASE_DATE Close missing; raw_ohlcv={'Open': 38800.0, 'High': 38800.0, 'Low': 38400.0, 'Close': nan, 'Volume': 53.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     },
     {
       "sector": "銀行",
       "symbol": "1631.T",
-      "error": "1631.T: BASE_DATE Close missing; raw_ohlcv={'Open': 34580.0, 'High': 35140.0, 'Low': 34580.0, 'Close': nan, 'Volume': 1754.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     },
     {
       "sector": "金融（除く銀行）",
       "symbol": "1632.T",
-      "error": "1632.T: BASE_DATE Close missing; raw_ohlcv={'Open': 42180.0, 'High': 42640.0, 'Low': 42120.0, 'Close': nan, 'Volume': 453.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     },
     {
       "sector": "不動産",
       "symbol": "1633.T",
-      "error": "1633.T: BASE_DATE Close missing; raw_ohlcv={'Open': 50980.0, 'High': 51500.0, 'Low': 50920.0, 'Close': nan, 'Volume': 108.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     },
     {
       "sector": "半導体",
       "symbol": "2644.T",
-      "error": "2644.T: BASE_DATE Close missing; raw_ohlcv={'Open': 3133.0, 'High': 3160.0, 'Low': 3050.0, 'Close': nan, 'Volume': 994367.0}"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
     }
   ]
 }
