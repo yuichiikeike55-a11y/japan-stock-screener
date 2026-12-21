@@ -338,7 +338,9 @@ jobs:
         env:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
           SCREENER_MARKET_UPDATE_FAILED: ${{ (steps.market_update.outcome != 'success' || steps.market_validation.outcome != 'success') && '1' || '0' }}
-        run: python screener.py
+        run: |
+          rm -f output/sector_breadth_latest.json
+          python screener.py
 
 
 
@@ -389,6 +391,7 @@ jobs:
           name: screening-diagnostics
           path: |
             output/strategy_hits_diagnostic_latest.json
+            output/sector_breadth_latest.json
           if-no-files-found: warn
           retention-days: 14
 
@@ -588,6 +591,9 @@ jobs:
               )
           PY
 
+          if [[ -f output/sector_breadth_latest.json ]]; then
+            git add -f output/sector_breadth_latest.json
+          fi
           git add \
             output/strategy_hits_latest.json \
             output/sector_indices_latest.json \
@@ -688,6 +694,9 @@ jobs:
           git config user.email \
             "41898282+github-actions[bot]@users.noreply.github.com"
 
+          if [[ -f output/sector_breadth_latest.json ]]; then
+            git add -f output/sector_breadth_latest.json
+          fi
           git add output/strategy_hits_provisional_latest.json
 
           if [[ -f output/sector_indices_provisional_latest.json ]]; then
