@@ -4941,6 +4941,13 @@ def main():
         f"base_date={expected_date}",
         flush=True,
     )
+    # Reference only. Never feed constituent statistics into ETF scores.
+    try:
+        from sector_breadth import publish_breadth
+        publish_breadth(universe, metrics, expected_date, normalize_sector17_name, OUTPUT_DIR)
+    except Exception as exc:
+        print(f"::warning::Sector breadth unavailable: {exc}", flush=True)
+
     # 5. Screen
     result = apply_screen(metrics)
     reacceleration_result = apply_reacceleration_screen(metrics)
