@@ -1,47 +1,47 @@
 {
   "code": "4912",
   "name": "ライオン",
-  "base_date": "2026-12-17",
+  "base_date": "2026-12-18",
   "metrics": {
     "code": "4912",
     "name": "ライオン",
     "market": "プライム（内国株式）",
     "sector17": "素材・化学",
-    "base_date": "2026-12-17",
-    "history_days": 400,
+    "base_date": "2026-12-18",
+    "history_days": 401,
     "high52_available": true,
-    "open": 2387.5,
-    "high": 2391.0,
-    "low": 2345.5,
-    "close": 2356.0,
-    "previous_open": 2412.0,
-    "previous_high": 2413.0,
-    "previous_low": 2374.5,
-    "previous_close": 2383.0,
-    "ma5": 2399.8,
-    "ma25": 2319.8,
-    "ma75": 1988.0666666666666,
-    "ma25_previous": 2309.9,
-    "ma25_slope": 9.900000000000091,
+    "open": 2341.5,
+    "high": 2356.5,
+    "low": 2329.0,
+    "close": 2353.5,
+    "previous_open": 2387.5,
+    "previous_high": 2391.0,
+    "previous_low": 2345.5,
+    "previous_close": 2356.0,
+    "ma5": 2391.0,
+    "ma25": 2326.32,
+    "ma75": 1994.2533333333333,
+    "ma25_previous": 2319.8,
+    "ma25_slope": 6.519999999999982,
     "ma25_direction": "up",
-    "rci9": 9.999999999999998,
-    "rci27": 90.72039072039072,
-    "rsi14": 61.46572104018912,
+    "rci9": -21.666666666666657,
+    "rci27": 87.24053724053724,
+    "rsi14": 63.10679611650486,
     "high52": 2460.0,
     "high20": 2460.0,
     "low20": 2195.5,
-    "ma5_gap_pct": -1.8251520960080092,
-    "ma25_gap_pct": 1.5604793516682314,
-    "high52_gap_pct": -4.227642276422761,
-    "high20_gap_pct": -4.227642276422761,
+    "ma5_gap_pct": -1.5683814303638632,
+    "ma25_gap_pct": 1.1683689260290953,
+    "high52_gap_pct": -4.329268292682931,
+    "high20_gap_pct": -4.329268292682931,
     "touched_ma25": false,
     "recovered_ma25": false,
-    "avg_turnover_5d": 3508902700.0,
-    "volume": 1773100.0,
-    "previous_volume": 1176300.0,
-    "volume_ratio_prev": 1.5073535662671087,
-    "volume_20d_ago": 1311400.0,
-    "volume_ratio_20d": 1.3520664938233948
+    "avg_turnover_5d": 3830580690.0,
+    "volume": 2443200.0,
+    "previous_volume": 1773100.0,
+    "volume_ratio_prev": 1.3779256669110598,
+    "volume_20d_ago": 1428000.0,
+    "volume_ratio_20d": 1.710924369747899
   },
   "strategy_hits": [
     {
@@ -58,11 +58,11 @@
         "overheated": false
       },
       "grade_reasons": [
-        "52週高値接近 -4.23%",
+        "52週高値接近 -4.33%",
         "25MA上向き",
         "終値25MA以上",
         "25MA > 75MA",
-        "前日比出来高 1.51倍"
+        "前日比出来高 1.38倍"
       ],
       "strategy_fit_evaluation": {
         "strategy": "initial_breakout_pullback",
@@ -79,11 +79,11 @@
           "overheated": false
         },
         "grade_reasons": [
-          "52週高値接近 -4.23%",
+          "52週高値接近 -4.33%",
           "25MA上向き",
           "終値25MA以上",
           "25MA > 75MA",
-          "前日比出来高 1.51倍"
+          "前日比出来高 1.38倍"
         ],
         "evaluation_status": "ok",
         "stop_reason": null
@@ -118,13 +118,13 @@
     "stop_reason": null
   },
   "market_evaluation": {
-    "market_score": 10,
-    "market_condition": "positive",
-    "market_internal_score": 4,
+    "market_score": 12,
+    "market_condition": "strong",
+    "market_internal_score": 6,
     "market_internal": {
-      "above_ma25_ratio": 49.14,
-      "ma25_up_ratio": 43.29,
-      "advancing_ratio": 59.28,
+      "above_ma25_ratio": 54.67,
+      "ma25_up_ratio": 40.72,
+      "advancing_ratio": 62.89,
       "sample_count": 1520,
       "valid_counts": {
         "above_ma25": 1520,
@@ -136,13 +136,13 @@
         "ma25_direction": 1.0,
         "advancing": 1.0
       },
-      "base_date": "2026-12-17"
+      "base_date": "2026-12-18"
     },
     "market_score_breakdown": {
-      "above_ma25": 1,
+      "above_ma25": 2,
       "ma25_up": 1,
-      "advancing": 2,
-      "internal": 4,
+      "advancing": 3,
+      "internal": 6,
       "futures": 6,
       "cme_futures": 6
     },
@@ -150,9 +150,9 @@
       "cme": {
         "usable": true,
         "status": "ok",
-        "change_pct": 3.2542372881355863,
-        "as_of": "2026-12-18T07:00:00+09:00",
-        "evaluation_base_date": "2026-12-17",
+        "change_pct": 1.0341431385423538,
+        "as_of": "2026-12-19T07:00:00+09:00",
+        "evaluation_base_date": "2026-12-18",
         "contract_month_verified": true
       }
     },
@@ -163,52 +163,52 @@
     "volume_supply_score": 7,
     "supply_condition": "strong",
     "volume_supply_breakdown": {
-      "volume_ratio_20d": 2,
-      "volume_ratio_prev": 3,
+      "volume_ratio_20d": 3,
+      "volume_ratio_prev": 2,
       "avg_turnover_5d": 2
     },
     "volume_supply_metrics": {
-      "volume_ratio_20d": 1.352,
-      "volume_ratio_prev": 1.507,
-      "avg_turnover_5d": 3508902700.0
+      "volume_ratio_20d": 1.711,
+      "volume_ratio_prev": 1.378,
+      "avg_turnover_5d": 3830580690.0
     },
     "evaluation_status": "ok",
     "stop_reason": null
   },
   "sector_evaluation": {
-    "sector_score": 14,
+    "sector_score": 18,
     "sector_score_breakdown": {
       "medium_term_trend": 8,
-      "momentum": 3,
-      "high_position": 1,
-      "volume_flow": 0,
-      "relative_rank": 2
+      "momentum": 4,
+      "high_position": 2,
+      "volume_flow": 1,
+      "relative_rank": 3
     },
-    "relative_rank": 5,
+    "relative_rank": 3,
     "sector_count": 18,
     "sector": "素材・化学",
-    "sector_base_date": "2026-12-17",
+    "sector_base_date": "2026-12-18",
     "data_quality_status": "ok",
     "data_quality_flags": [],
     "evaluation_status": "ok",
     "sector17": "素材・化学",
     "normalized_sector": "素材・化学",
-    "sector_rank_score": 4.021175449416897,
+    "sector_rank_score": 5.731657202670706,
     "semiconductor_override": false
   },
   "final_evaluation": {
-    "final_score": 73.0,
+    "final_score": 79.0,
     "max_score": 100,
-    "normalized_score": 73.0,
+    "normalized_score": 79.0,
     "final_rank": "B",
     "uncapped_rank": "B",
-    "base_score": 73.0,
+    "base_score": 79.0,
     "multi_strategy_bonus": 0,
     "score_breakdown": {
       "strategy_fit": 28.0,
-      "sector": 14.0,
+      "sector": 18.0,
       "technical": 14.0,
-      "market": 10.0,
+      "market": 12.0,
       "volume_supply": 7.0
     },
     "safety": {

@@ -1,47 +1,233 @@
 {
-  "strategy": "individual_stock_metrics",
-  "base_date": "2026-10-30",
-  "generated_at": "2026-10-31T06:18:35.822703+00:00",
   "code": "9697",
-  "data": {
+  "name": "カプコン",
+  "base_date": "2026-12-18",
+  "metrics": {
     "code": "9697",
     "name": "カプコン",
     "market": "プライム（内国株式）",
     "sector17": "情報通信・サービスその他",
-    "base_date": "2026-10-30",
-    "history_days": 402,
+    "base_date": "2026-12-18",
+    "history_days": 401,
     "high52_available": true,
-    "open": 3847.0,
-    "high": 3985.0,
-    "low": 3830.0,
-    "close": 3957.0,
-    "previous_open": 3835.0,
-    "previous_high": 3835.0,
-    "previous_low": 3698.0,
-    "previous_close": 3745.0,
-    "ma5": 4052.0,
-    "ma25": 4355.44,
-    "ma75": 4116.64,
-    "ma25_previous": 4373.16,
-    "ma25_slope": -17.720000000000255,
-    "ma25_direction": "down",
-    "rci9": -88.33333333333333,
-    "rci27": -15.781440781440793,
-    "rsi14": 35.917312661498705,
-    "high52": 4726.0,
-    "high20": 4726.0,
-    "low20": 3698.0,
-    "ma5_gap_pct": -2.3445212240868707,
-    "ma25_gap_pct": -9.148099847546964,
-    "high52_gap_pct": -16.271688531527715,
-    "high20_gap_pct": -16.271688531527715,
-    "touched_ma25": false,
-    "recovered_ma25": false,
-    "avg_turnover_5d": 20815329920.0,
-    "volume": 6199200.0,
-    "previous_volume": 5207400.0,
-    "volume_ratio_prev": 1.1904597303836848,
-    "volume_20d_ago": 3540700.0,
-    "volume_ratio_20d": 1.7508402293331826
+    "open": 4362.0,
+    "high": 4571.0,
+    "low": 4360.0,
+    "close": 4560.0,
+    "previous_open": 4355.0,
+    "previous_high": 4439.0,
+    "previous_low": 4351.0,
+    "previous_close": 4403.0,
+    "ma5": 4467.4,
+    "ma25": 4440.8,
+    "ma75": 4362.093333333333,
+    "ma25_previous": 4434.64,
+    "ma25_slope": 6.1599999999998545,
+    "ma25_direction": "up",
+    "rci9": 15.000000000000002,
+    "rci27": -6.41025641025641,
+    "rsi14": 59.436008676789584,
+    "high52": 4769.0,
+    "high20": 4656.0,
+    "low20": 4165.0,
+    "ma5_gap_pct": 2.072794018892421,
+    "ma25_gap_pct": 2.684201044856782,
+    "high52_gap_pct": -4.3824701195219085,
+    "high20_gap_pct": -2.0618556701030966,
+    "touched_ma25": true,
+    "recovered_ma25": true,
+    "avg_turnover_5d": 7685178760.0,
+    "volume": 2101400.0,
+    "previous_volume": 1425200.0,
+    "volume_ratio_prev": 1.4744597249508842,
+    "volume_20d_ago": 3006700.0,
+    "volume_ratio_20d": 0.6989057770978149
+  },
+  "strategy_hits": [
+    {
+      "strategy": "initial_breakout_pullback",
+      "strategy_score_raw": 100,
+      "base_grade_raw": "S",
+      "condition_flags": {
+        "ma25_up": true,
+        "above_ma25": true,
+        "ma25_above_ma75": true,
+        "near_high20": true,
+        "near_high52": true,
+        "volume_ok": true,
+        "overheated": false
+      },
+      "grade_reasons": [
+        "20日高値接近 -2.06%",
+        "52週高値接近 -4.38%",
+        "25MA上向き",
+        "終値25MA以上",
+        "25MA > 75MA",
+        "前日比出来高 1.47倍"
+      ],
+      "strategy_fit_evaluation": {
+        "strategy": "initial_breakout_pullback",
+        "strategy_fit_score": 35.0,
+        "strategy_score_raw": 100.0,
+        "base_grade_raw": "S",
+        "condition_flags": {
+          "ma25_up": true,
+          "above_ma25": true,
+          "ma25_above_ma75": true,
+          "near_high20": true,
+          "near_high52": true,
+          "volume_ok": true,
+          "overheated": false
+        },
+        "grade_reasons": [
+          "20日高値接近 -2.06%",
+          "52週高値接近 -4.38%",
+          "25MA上向き",
+          "終値25MA以上",
+          "25MA > 75MA",
+          "前日比出来高 1.47倍"
+        ],
+        "evaluation_status": "ok",
+        "stop_reason": null
+      }
+    }
+  ],
+  "hit_count": 1,
+  "hit_strategies": [
+    "initial_breakout_pullback"
+  ],
+  "primary_strategy_raw": "initial_breakout_pullback",
+  "secondary_strategies_raw": [],
+  "primary_strategy": "initial_breakout_pullback",
+  "secondary_strategies": [],
+  "strategy_fit_evaluation": {
+    "evaluation_status": "ok",
+    "stop_reason": null,
+    "strategy_fit_score": 35.0,
+    "primary_strategy": "initial_breakout_pullback",
+    "secondary_strategies": [],
+    "evaluated_strategy_count": 1,
+    "hit_count": 1
+  },
+  "technical_evaluation": {
+    "technical_score": 14,
+    "technical_score_breakdown": {
+      "medium_term_trend": 6,
+      "momentum": 5,
+      "high_position": 3
+    },
+    "evaluation_status": "ok",
+    "stop_reason": null
+  },
+  "market_evaluation": {
+    "market_score": 12,
+    "market_condition": "strong",
+    "market_internal_score": 6,
+    "market_internal": {
+      "above_ma25_ratio": 54.67,
+      "ma25_up_ratio": 40.72,
+      "advancing_ratio": 62.89,
+      "sample_count": 1520,
+      "valid_counts": {
+        "above_ma25": 1520,
+        "ma25_direction": 1520,
+        "advancing": 1520
+      },
+      "coverage": {
+        "above_ma25": 1.0,
+        "ma25_direction": 1.0,
+        "advancing": 1.0
+      },
+      "base_date": "2026-12-18"
+    },
+    "market_score_breakdown": {
+      "above_ma25": 2,
+      "ma25_up": 1,
+      "advancing": 3,
+      "internal": 6,
+      "futures": 6,
+      "cme_futures": 6
+    },
+    "futures": {
+      "cme": {
+        "usable": true,
+        "status": "ok",
+        "change_pct": 1.0341431385423538,
+        "as_of": "2026-12-19T07:00:00+09:00",
+        "evaluation_base_date": "2026-12-18",
+        "contract_month_verified": true
+      }
+    },
+    "evaluation_status": "ok",
+    "stop_reason": null
+  },
+  "volume_supply_evaluation": {
+    "volume_supply_score": 5,
+    "supply_condition": "positive",
+    "volume_supply_breakdown": {
+      "volume_ratio_20d": 0,
+      "volume_ratio_prev": 2,
+      "avg_turnover_5d": 3
+    },
+    "volume_supply_metrics": {
+      "volume_ratio_20d": 0.699,
+      "volume_ratio_prev": 1.474,
+      "avg_turnover_5d": 7685178760.0
+    },
+    "evaluation_status": "ok",
+    "stop_reason": null
+  },
+  "sector_evaluation": {
+    "sector_score": 19,
+    "sector_score_breakdown": {
+      "medium_term_trend": 8,
+      "momentum": 5,
+      "high_position": 4,
+      "volume_flow": 0,
+      "relative_rank": 2
+    },
+    "relative_rank": 6,
+    "sector_count": 18,
+    "sector": "情報通信・サービスその他",
+    "sector_base_date": "2026-12-18",
+    "data_quality_status": "ok",
+    "data_quality_flags": [],
+    "evaluation_status": "ok",
+    "sector17": "情報通信・サービスその他",
+    "normalized_sector": "情報通信・サービスその他",
+    "sector_rank_score": 4.244777432694183,
+    "semiconductor_override": false
+  },
+  "final_evaluation": {
+    "final_score": 85.0,
+    "max_score": 100,
+    "normalized_score": 85.0,
+    "final_rank": "A",
+    "uncapped_rank": "A",
+    "base_score": 85.0,
+    "multi_strategy_bonus": 0,
+    "score_breakdown": {
+      "strategy_fit": 35.0,
+      "sector": 19.0,
+      "technical": 14.0,
+      "market": 12.0,
+      "volume_supply": 5.0
+    },
+    "safety": {
+      "data_quality_warning": false,
+      "strategy_negated": false,
+      "flags": []
+    },
+    "evaluation_status": "ok",
+    "publication_status": "official",
+    "coverage": 1.0,
+    "coverage_pct": 100,
+    "sector_excluded": false,
+    "sector_exclusion_reason": null,
+    "market_excluded": false,
+    "market_exclusion_reason": null,
+    "missing_components": [],
+    "missing_reasons": {},
+    "stop_reason": null
   }
 }
