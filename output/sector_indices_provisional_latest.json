@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-21T23:12:09.834452+00:00",
+  "generated_at": "2026-12-22T03:24:06.974384+00:00",
   "publication_status": "provisional",
   "requested_base_date": "2026-12-21",
   "sector_count": 18,
@@ -11,92 +11,92 @@
     {
       "sector": "食品",
       "symbol": "1617.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     },
     {
       "sector": "エネルギー資源",
       "symbol": "1618.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     },
     {
       "sector": "建設・資材",
       "symbol": "1619.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     },
     {
       "sector": "素材・化学",
       "symbol": "1620.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     },
     {
       "sector": "医薬品",
       "symbol": "1621.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     },
     {
       "sector": "自動車・輸送機",
       "symbol": "1622.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     },
     {
       "sector": "鉄鋼・非鉄",
       "symbol": "1623.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     },
     {
       "sector": "機械",
       "symbol": "1624.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     },
     {
       "sector": "電機・精密",
       "symbol": "1625.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     },
     {
       "sector": "情報通信・サービスその他",
       "symbol": "1626.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     },
     {
       "sector": "電力・ガス",
       "symbol": "1627.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     },
     {
       "sector": "運輸・物流",
       "symbol": "1628.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     },
     {
       "sector": "商社・卸売",
       "symbol": "1629.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     },
     {
       "sector": "小売",
       "symbol": "1630.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     },
     {
       "sector": "銀行",
       "symbol": "1631.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     },
     {
       "sector": "金融（除く銀行）",
       "symbol": "1632.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     },
     {
       "sector": "不動産",
       "symbol": "1633.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     },
     {
       "sector": "半導体",
       "symbol": "2644.T",
-      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: invalid OHLCV: Close"
+      "error": "long: invalid OHLCV: Close; recent: invalid OHLCV: Close; legacy: missing or duplicate trading date"
     }
   ]
 }
