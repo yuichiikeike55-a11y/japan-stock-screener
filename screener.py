@@ -4885,6 +4885,13 @@ def main():
         f"base_date={expected_date}",
         flush=True,
     )
+    if os.getenv("PHASE_ONE") == "1":
+        try:
+            from phase_one import capture
+            capture(universe, metrics, price_data, expected_date, normalize_sector17_name)
+        except Exception as exc:
+            print(f"::warning::Reference capture failed: {exc}", flush=True)
+
     # 5. Screen
     result = apply_screen(metrics)
     reacceleration_result = apply_reacceleration_screen(metrics)

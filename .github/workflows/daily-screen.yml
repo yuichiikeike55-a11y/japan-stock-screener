@@ -60,6 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           cp -- .screener-source/{screener,sector_indices,market_data_runner,validate_screening_output}.py .
+          cp -- .screener-source/{phase_one,sector_breadth,test_phase_one}.py .
           mkdir -p market_data scripts
           cp -- .screener-source/market_data/*.py market_data/
           cp -- .screener-source/scripts/export_stock_json.py scripts/
@@ -180,6 +181,7 @@ jobs:
 
       - name: Check Python syntax
         run: |
+          python -m unittest test_phase_one
           python -m py_compile \
             market_data_runner.py \
             sector_indices.py \
@@ -212,11 +214,13 @@ jobs:
         continue-on-error: true
         env:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
-          # Allow delayed daily closes to arrive during the scheduled morning run.
-          SECTOR_MAX_ATTEMPTS: ${{ github.event_name == 'schedule' && steps.date.outputs.run_mode == 'morning' && '16' || '3' }}
+          # Bound retries so a missing ETF cannot consume the whole morning.
+          SECTOR_MAX_ATTEMPTS: ${{ github.event_name == 'schedule' && steps.date.outputs.run_mode == 'morning' && '3' || '2' }}
         run: |
           rm -f output/sector_indices_provisional_latest.json
-          python sector_indices.py
+          if ! python sector_indices.py; then
+            python -c 'from phase_one import reuse_etf; reuse_etf()'
+          fi
       - name: Validate 18 sector data
         id: sector_validation
         continue-on-error: true
@@ -293,7 +297,8 @@ jobs:
           rm -f output/strategy_hits_latest.json \
             output/strategy_hits_provisional_latest.json \
             output/strategy_hits_diagnostic_latest.json
-          python screener.py
+          rm -f .phase_inputs.json output/sector_breadth_latest.json
+          PHASE_ONE=1 python screener.py
 
 
 
@@ -576,6 +581,8 @@ jobs:
           BASE_DATE: ${{ steps.date.outputs.base_date }}
           SECTOR_UPDATE: ${{ steps.sector_update.outcome }}
           SECTOR_VALIDATION: ${{ steps.sector_validation.outcome }}
+          PLAN_MODE: ${{ steps.date.outputs.run_mode }}
+          SOURCE_REF: ${{ inputs.source_ref }}
           OFFICIAL_BASE_85: ${{ inputs.official_base_85 }}
         run: |
           set -euo pipefail
@@ -758,6 +765,8 @@ jobs:
           official = {key: ranking[key] for key in ("base_date", "generated_at", "unique_stock_count", "results")}
           official.update(metadata)
           official["consecutive_hit_history_dates"] = [day for day in previous_dates if day in prior_hits]
+          from phase_one import check_official
+          check_official(official)
           save(ranking_path, official)
           PY
             git add output/strategy_hits_base_85_latest.json
@@ -765,6 +774,14 @@ jobs:
             echo "[OFFICIAL 85 RESULTS VERIFIED] ${BASE_DATE}"
           fi
 
+          if [[ "$OFFICIAL_BASE_85" == "true" ]]; then
+            if python phase_one.py; then
+              git add -f -- output/evaluation output/sector_breadth_latest.json
+            else
+              echo "::error::Paper ledger update failed. See the phase_one traceback."
+              echo "LEDGER_FAILED=1" >> "$GITHUB_ENV"
+            fi
+          fi
           if git diff --cached --quiet; then
             echo "[PROVISIONAL RESULTS] No changes"
             exit 0
@@ -789,6 +806,9 @@ jobs:
           PROVISIONAL_EXPORT: ${{ steps.provisional_stock_export.outcome }}
         run: |
           set -euo pipefail
+          if [[ "${LEDGER_FAILED:-0}" == "1" ]]; then
+            echo "Ranking preserved, paper ledger failed"; exit 1
+          fi
           if [[ "$PUBLISH" != "true" || "$REF" != "refs/heads/main" ]]; then
             if [[ "$READY" == "success" && "$EXPORT" == "success" ]]; then
               echo "[TEST PASSED] Official output validated; no push"

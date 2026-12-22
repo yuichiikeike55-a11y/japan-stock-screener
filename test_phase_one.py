@@ -1,0 +1,82 @@
+from datetime import datetime
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import phase_one as p
+
+ORDER = {"buy":100,"stop":95,"target1":110,"target2":125}
+BAR = [101,104,99,103,1000]
+
+
+class Simulation(unittest.TestCase):
+    def test_skip_gap_and_no_touch(self):
+        for bar, reason in [([94,99,92,95,1],"gap_below_stop"),([105,111,101,108,1],"unfilled")]:
+            self.assertEqual(p.outcome(ORDER,[bar],"target1")["state"],reason)
+
+    def test_path_uncertainty(self):
+        for bar in ([103,111,96,103,1],[100,111,94,102,1]):
+            self.assertEqual(p.outcome(ORDER,[bar],"target1")["state"],"ambiguous")
+        self.assertEqual(p.outcome(ORDER,[[103,111,96,110,1]],"target1")["state"],"target")
+
+    def test_overnight_gap(self):
+        self.assertEqual(p.outcome(ORDER,[BAR,[90,92,85,89,1]],"target1")["return_pct"],-10)
+        self.assertEqual(p.outcome(ORDER,[BAR,[113,115,90,100,1]],"target1")["return_pct"],13)
+
+    def test_horizons(self):
+        days = [BAR,[103,112,101,110,1],[109,111,108,109,1]]
+        self.assertEqual(p.outcome(ORDER,days,"target1")["state"],"target")
+        self.assertEqual(p.outcome(ORDER,days,"target2")["state"],"mark")
+        self.assertEqual(p.outcome(ORDER,[BAR,None],"target2")["state"],"missing")
+
+    def test_ambiguous_excluded(self):
+        rows = [{"target1":{"state":"ambiguous","entry":100}}, {"target1":p.outcome(ORDER,[BAR],"target1")}]
+        s = p.summarize(rows,"target1")
+        self.assertEqual((s["ambiguous"],s["resolved"],s["win_pct"],s["expectancy_pct"]),(1,1,100,3))
+        self.assertIsNone(p.summarize([],"target1")["win_pct"])
+
+    def test_coverage(self):
+        b = {"method":"prime_sector17_equal_weight","results":[
+            dict(sector=str(i),valid_count=8,universe_count=10,status="reference",
+                 above_ma25_pct=100,ma25_rising_pct=100,advancing_pct=100,volume_increasing_pct=100)
+            for i in range(17)]}
+        self.assertEqual(p.shadow(b)["0"],25)
+        b["results"][0]["valid_count"]=7
+        self.assertIsNone(p.shadow(b)["0"])
+
+    def test_snapshots(self):
+        cwd = Path.cwd()
+        with TemporaryDirectory() as tmp:
+            try:
+                os.chdir(tmp)
+                dates = ["2026-12-"+str(i) for i in [17,18,21,22,23,24,25,28,29,30]]
+                def simulate(i,hour,mode):
+                    day=dates[i]
+                    p.write(Path(".phase_inputs.json"),dict(base_date=day,sessions=dates,
+                        bars={"1234":{d:BAR for d in dates[:i+1]}},atr={"1234":1}))
+                    p.write(p.ROOT/"sector_breadth_latest.json",dict(base_date=day,results=[],method="n/a"))
+                    row=dict(code="1234",name="test",primary_strategy="25MA_pullback",base_date=day,
+                        metrics=dict(code="1234",base_date=day,sector17="銀行",ma25=100,ma5=101,
+                        close=103,low=97,previous_low=96,high20=110),
+                        final_evaluation=dict(score_breakdown=dict(strategy_fit=30,technical=12,volume_supply=5,
+                            sector=None),multi_strategy_bonus=0,final_score=47,max_score=60,safety={}))
+                    p.write(p.ROOT/"strategy_hits_provisional_latest.json",dict(base_date=day,
+                        unique_stock_count=1,results=[row],max_score=60,publication_status="provisional",generated_at=day))
+                    now = datetime.fromisoformat(dates[i+(mode=="morning")]+"T"+hour+":00:00+09:00")
+                    p.execute(day,now,mode,False)
+                simulate(1,"19","evening")
+                simulate(1,"06","morning")
+                saved=p.BOOK/"plans/2026-12-21.json"
+                self.assertEqual(p.read(saved)["mode"],"morning")
+                frozen=saved.read_bytes()
+                simulate(1,"08","morning")
+                self.assertEqual(saved.read_bytes(),frozen)
+                simulate(2,"10","morning")
+                self.assertFalse((p.BOOK/"plans/2026-12-22.json").exists())
+                for i in (4,6):
+                    simulate(i,"19","evening")
+                self.assertEqual(len(list((p.BOOK/"reviews").glob("2026-12-21-*.json"))),3)
+                self.assertTrue(p.read(p.BOOK/"summary.json")["groups"])
+            finally:
+                os.chdir(cwd)
