@@ -209,115 +209,79 @@ def repair_1629_split_bars(df):
     return df
 
 
-def download_history(symbol):
-    requested = os.environ.get("BASE_DATE", "").strip()
+FIELDS = ["Open", "High", "Low", "Close", "Volume"]
 
-    if requested:
-        target = pd.Timestamp(requested).normalize()
+
+def _fetch(symbol, target, days, end_offset):
+    if target is None:
+        window = {"period": "2y"}
     else:
-        target = None
-
-    if target is not None:
-        start_date = target - pd.Timedelta(days=850)
-        end_date = target + pd.Timedelta(days=2)
-
-        df = yf.download(
-            symbol,
-            start=start_date.strftime("%Y-%m-%d"),
-            end=end_date.strftime("%Y-%m-%d"),
-            interval="1d",
-            auto_adjust=False,
-            progress=False,
-            threads=False,
-        )
-    else:
-        df = yf.download(
-            symbol,
-            period="2y",
-            interval="1d",
-            auto_adjust=False,
-            progress=False,
-            threads=False,
-        )
-
-    if df.empty:
-        return pd.DataFrame()
-
+        window = {
+            "start": str((target - pd.Timedelta(days=days)).date()),
+            "end": str((target + pd.Timedelta(days=end_offset)).date()),
+        }
+    df = yf.download(symbol, interval="1d", auto_adjust=False, progress=False,
+                     threads=False, **window)
+    if df is None or df.empty:
+        raise ValueError("empty download")
+    df = df.copy()
     if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
-
-    required = [
-        "Open",
-        "High",
-        "Low",
-        "Close",
-        "Volume",
-    ]
-
-    missing = [
-        col for col in required
-        if col not in df.columns
-    ]
-
-    if missing:
-        raise ValueError(
-            f"{symbol}: missing columns {missing}"
-        )
-
-    df = df[required].copy()
-    df.index = pd.to_datetime(df.index)
-
-    if df.index.tz is not None:
-        df.index = df.index.tz_localize(None)
-
-    df.index = df.index.normalize()
+        df = df.xs(symbol, axis=1, level=1)
+    df = df[FIELDS].apply(pd.to_numeric, errors="coerce")
+    idx = pd.to_datetime(df.index)
+    if idx.tz is not None:
+        idx = idx.tz_convert("Asia/Tokyo").tz_localize(None)
+    df.index = idx.normalize()
     df = df.sort_index()
     if symbol == "1629.T":
         df = repair_1629_split_bars(df)
-
     if target is not None:
-        df = df.loc[df.index <= target].copy()
-
-        if target not in df.index:
-            latest = (
-                str(df.index.max().date())
-                if not df.empty
-                else "none"
-            )
-            raise ValueError(
-                f"{symbol}: BASE_DATE bar missing; "
-                f"latest={latest}"
-            )
-
-        raw_target = df.loc[target].copy()
-
-        print(
-            "[SECTOR RAW TARGET]",
-            symbol,
-            target.date(),
-            raw_target.to_dict(),
-            flush=True,
-        )
-
-
-    df = df.dropna(subset=["Close"])
-
-    if target is not None and target not in df.index:
-        raise ValueError(
-            f"{symbol}: BASE_DATE Close missing; "
-            f"raw_ohlcv={raw_target.to_dict()}"
-        )
-
-    print(
-        "[SECTOR DOWNLOAD]",
-        symbol,
-        "rows=", len(df),
-        "latest=",
-        str(df.index.max().date()) if not df.empty else "none",
-        flush=True,
-    )
-
+        df = df.loc[:target].copy()
+    if df.empty or df.index.has_duplicates or (target is not None and df.index[-1] != target):
+        raise ValueError("missing or duplicate trading date")
     return df
+
+
+def _valid_bar(row):
+    o, h, l, c, v = (row[k] for k in FIELDS)
+    return (all(math.isfinite(x) for x in (o, h, l, c, v))
+            and 0 < l <= min(o, c) <= max(o, c) <= h and v >= 0)
+
+
+def download_history(symbol):
+    raw = os.environ.get("BASE_DATE", "").strip()
+    target = pd.Timestamp(raw).normalize() if raw else None
+    # Keep the long series. A short retry may replace only a verified daily bar.
+    history = None
+    errors = []
+    routes = [("long", 850, 1), ("recent", 14, 1), ("legacy", 850, 2)]
+    for route, days, offset in routes if target is not None else routes[:1]:
+        if route == "recent" and history is None:
+            continue
+        try:
+            data = _fetch(symbol, target, days, offset)
+            bar = data.iloc[-1]
+            print("[ETF]", symbol, route, data.index[-1].date(), bar.to_dict(), flush=True)
+            if route != "recent":
+                if len(data) < 75:
+                    raise ValueError("short history")
+                history = data
+            if not _valid_bar(bar):
+                raise ValueError("invalid OHLCV: " + ",".join(k for k in FIELDS if not math.isfinite(bar[k])))
+            if route == "recent":
+                original = history.iloc[-1]
+                for k in FIELDS:
+                    if math.isfinite(original[k]) and not math.isclose(original[k], bar[k], rel_tol=1e-7):
+                        raise ValueError("conflicting " + k)
+                history.loc[target, FIELDS] = bar[FIELDS]
+            history = history.dropna(subset=["Close"])
+            history.attrs["retrieval_route"] = route
+            return history
+        except Exception as exc:
+            errors.append(f"{route}: {exc}")
+            print("[ETF RETRY]", symbol, errors[-1], flush=True)
+    raise ValueError("; ".join(errors))
+
 
 def calculate_metrics(df):
     x = df.copy()
@@ -483,7 +447,8 @@ def build_history_records(df):
     return rows
 
 
-def main():
+def main(cache=None):
+    cache = {} if cache is None else cache
     raw_date = os.getenv("BASE_DATE", "").strip()
 
     requested_date = (
@@ -506,7 +471,12 @@ def main():
                 flush=True,
             )
 
-            df = download_history(symbol)
+            key = (requested_date, symbol)
+            df = cache.get(key)
+            if df is None:
+                df = download_history(symbol)
+            route = df.attrs.get("retrieval_route", "unknown")
+            original = df.copy()
 
             # 要求日より後のデータは計算に混ぜない
             if requested_date is not None:
@@ -563,6 +533,8 @@ def main():
                 info, df, flags
             )
 
+            record["retrieval_route"] = route
+            cache[key] = original
             latest_results.append(record)
 
             history_payloads.append((
@@ -695,6 +667,7 @@ if __name__ == "__main__":
     max_attempts = int(os.environ.get("SECTOR_MAX_ATTEMPTS", "3"))
     if max_attempts < 1:
         raise ValueError("SECTOR_MAX_ATTEMPTS must be positive")
+    cache = {}
     retry_seconds = 300
 
     for attempt in range(1, max_attempts + 1):
@@ -705,7 +678,7 @@ if __name__ == "__main__":
         )
 
         try:
-            main()
+            main(cache)
             print(
                 "SECTOR DATA READY: "
                 "18 sectors validated",
