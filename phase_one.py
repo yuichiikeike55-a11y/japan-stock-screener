@@ -1,0 +1,418 @@
+"""Private paper ledger. No broker access. Independent of production score assignment."""
+from collections import defaultdict
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+from pathlib import Path
+import json
+import math
+import os
+import statistics
+
+ROOT = Path("output")
+BOOK = ROOT / "evaluation"
+JST = ZoneInfo("Asia/Tokyo")
+HORIZONS = (1, 3, 5)
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf8"))
+
+
+def write(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False), encoding="utf8")
+    temp.replace(path)
+
+
+def capture(universe, metrics, prices, day, normalize):
+    """Use the same price download as scoring, never a second market feed."""
+    from sector_breadth import publish_breadth
+    publish_breadth(universe, metrics, day, normalize, ROOT)
+    import exchange_calendars as xcals
+    import pandas as pd
+    calendar = xcals.get_calendar("XTKS")
+    sessions = [str(s.date()) for s in calendar.sessions_in_range(
+        pd.Timestamp(day) - pd.Timedelta(days=100), pd.Timestamp(day) + pd.Timedelta(days=25))]
+    pos = sessions.index(day)
+    pending = set()
+    for p in (BOOK / "plans").glob("*.json"):
+        if sessions[0] <= p.stem <= day:
+            pending.update(x["code"] for x in read(p)["rows"])
+    bars, atr = {}, {}
+    for ticker, frame in prices.items():
+        code = ticker.removesuffix(".T")
+        if frame is None or frame.empty:
+            continue
+        data = {}
+        for stamp, row in frame.sort_index().loc[:day].tail(65).iterrows():
+            key = str(stamp.date())
+            if key in data:
+                data[key] = None
+                continue
+            vals = [float(row[k]) for k in ("Open", "High", "Low", "Close", "Volume")]
+            o, h, l, c, v = vals
+            data[key] = vals if (all(map(math.isfinite, vals)) and v > 0 and
+                                 0 < l <= min(o, c) <= max(o, c) <= h) else None
+        if code in pending:
+            bars[code] = data
+        window = [data.get(k) for k in sessions[pos-14:pos+1]]
+        if len(window) == 15 and all(window):
+            atr[code] = sum(max(b[1], a[3])-min(b[2], a[3])
+                            for a, b in zip(window, window[1:])) / 14
+    write(Path(".phase_inputs.json"), dict(base_date=day, sessions=sessions,
+                                          bars=bars, atr=atr, universe=len(universe)))
+
+
+def floor_tick(x):
+    # Common tick grid, also valid for liquid names in this screener's price range.
+    if not 0 < x <= 30000:
+        raise ValueError("price out of supported range")
+    tick = 1 if x <= 3000 else 5 if x <= 5000 else 10
+    return math.floor(x/tick)*tick
+
+
+def plan(row, atr):
+    m = row["metrics"]
+    strategy = row["primary_strategy"]
+    basis = {"25MA_pullback": m["ma25"], "reacceleration_pullback": m["ma25"],
+             "initial_breakout_pullback": m["ma5"],
+             "volume_initial_catch": max(m["ma25"], min(m["ma5"], m["previous_low"]))}[strategy]
+    out = dict(basis=basis, atr14=atr, order="skip", market_adjustment=None)
+    if basis >= m["close"]:
+        return dict(out, reason="basis_at_or_above_close")
+    b = floor_tick(basis)
+    s = floor_tick(min(m["low"], m["previous_low"], m["ma25"]) * .995)
+    t = floor_tick(m["high20"])
+    u = floor_tick(max(t+b-s, m.get("high52") or 0))
+    out["baseline"] = [b, s, t, u]
+    reasons = []
+    if row["final_evaluation"]["safety"].get("strategy_negated"):
+        reasons.append("negated")
+    if not 0 < s < b < t < u or (t-b) < 1.5*(b-s):
+        reasons.append("baseline_order_or_rr")
+    profile = m.get("daily_volume_profile")
+    if not reasons and profile and profile.get("window_sessions") == 20:
+        width = profile["band_width"]
+        volumes = {a["lower"]: a["volume"] for a in profile["bands"]}
+        peaks = sorted(a["lower"] for a in profile["bands"] if a["sessions"] >= 2
+                       and a["volume"] > max(volumes.get(a["lower"]-width,0),
+                                             volumes.get(a["lower"]+width,0)))
+        supports = [x for x in peaks if s <= x+width <= b]
+        if supports:
+            x = supports[-1]
+            buy, stop = floor_tick(x+width-0.01), min(s, floor_tick(x-0.01))
+            if 0 < buy-stop <= b-s:
+                b, s = buy, stop
+        ceilings = [floor_tick(x-0.01) for x in peaks if x > b]
+        if ceilings:
+            t = min(t, ceilings[0])
+        if len(ceilings) > 1:
+            u = min(u, ceilings[1])
+    if not s < b < t < u or t-b < 1.5*(b-s):
+        reasons.append("order_or_rr")
+    if not atr or atr <= 0 or b-s < atr:
+        reasons.append("atr_missing_or_stop_too_close")
+    out.update(buy=b, stop=s, target1=t, target2=u, risk=b-s,
+               order="skip" if reasons else "paper", reason=",".join(reasons))
+    return out
+
+
+def shadow(breadth):
+    """Trial only. Percent breadth mapped to 25; unavailable sectors stay null."""
+    groups = {}
+    if breadth.get("method") != "prime_sector17_equal_weight" or len(breadth["results"]) != 17:
+        return groups
+    for r in breadth["results"]:
+        if r["sector"] in groups:
+            return {}
+        groups[r["sector"]] = None
+        if (r["status"] != "reference" or not 3 <= r["valid_count"] <= r["universe_count"]
+                or r["valid_count"] < .8*r["universe_count"]):
+            continue
+        rates = [r[k] for k in ("above_ma25_pct", "ma25_rising_pct", "advancing_pct",
+                                "volume_increasing_pct")]
+        if all(isinstance(x, (int,float)) and 0 <= x <= 100 for x in rates):
+            groups[r["sector"]] = round(sum(v*w for v,w in zip(rates,(8,7,6,4)))/100, 1)
+    return groups
+
+
+def make_rows(ranking, breadth, atr, prior=()):
+    if (ranking["base_date"] != breadth["base_date"] or
+            len(ranking["results"]) != ranking["unique_stock_count"] or
+            len(set(x["code"] for x in ranking["results"])) != len(ranking["results"])):
+        raise ValueError("date or candidate count mismatch")
+    sectors = shadow(breadth)
+    result = []
+    for row in ranking["results"]:
+        m, f = row["metrics"], row["final_evaluation"]
+        code, day = row["code"], ranking["base_date"]
+        if m["base_date"] != day or row["base_date"] != day or m["code"] != code:
+            raise ValueError("inconsistent stock")
+        b = f["score_breakdown"]
+        parts = [b[k] for k in ("strategy_fit","technical","volume_supply")]
+        if not all(0 <= x <= cap for x,cap in zip(parts,(35,15,10))):
+            raise ValueError("invalid component")
+        sector = sectors.get(m["sector17"].replace("(","（").replace(")","）"))
+        streak = 0
+        for codes in prior[:2]:
+            if code not in codes:
+                break
+            streak += 1
+        streak = f.get("consecutive_hit_bonus", streak)
+        bonus = f["multi_strategy_bonus"] + streak
+        if not (0 <= streak <= 2 and 0 <= f["multi_strategy_bonus"] <= 3):
+            raise ValueError("invalid bonus")
+        base = sum(parts) + bonus
+        etf = b["sector"]
+        if etf is not None and not 0 <= etf <= 25:
+            raise ValueError("sector outside 0..25")
+        alt = round(min(85, base+sector),1) if sector is not None else None
+        dual = round(min(85, base+(etf+sector)/2),1) if None not in (etf,sector) else None
+        try:
+            order = plan(row, atr.get(code))
+        except (TypeError, ValueError, KeyError):
+            order = {"order":"skip","reason":"invalid_price_inputs"}
+        result.append(dict(code=code, name=row["name"], strategy=row["primary_strategy"],
+            close=m["close"], sector=m["sector17"], score=f["final_score"], max_score=f["max_score"],
+            rank=f.get("final_rank"), breakdown=b, multiple=f["multi_strategy_bonus"],
+            streak_bonus=streak, breadth25=sector, breadth85=alt, combined85=dual,
+            trial85=dual if dual is not None else alt if etf is None else round(min(85,base+etf),1),
+            trial_source="blend" if dual is not None else "etf" if etf is not None else
+                         "breadth" if sector is not None else "unavailable",
+            market_internal=row.get("market_evaluation",{}).get("market_internal"),
+            credit_ratio=None, plan=order))
+    return result
+
+
+def outcome(plan, series, target):
+    """One-day limit, first touch by horizon. No inference about intraday ordering."""
+    b, s, t = plan["buy"], plan["stop"], plan[target]
+    if not 0 < s < b < t:
+        return {"state":"invalid"}
+    if not series or not series[0]:
+        return {"state":"missing"}
+    o, h, l, c, _ = series[0]
+    if o <= s:
+        return {"state":"gap_below_stop"}
+    if l > b:
+        return {"state":"unfilled"}
+    entry = min(o,b)
+    best, worst = entry, entry
+    def finish(state, exit_price, day):
+        return dict(state=state, entry=entry, exit=exit_price, day=day,
+                    return_pct=round(100*(exit_price/entry-1),4),
+                    mfe_pct=round(100*(max(best,exit_price)/entry-1),4),
+                    mae_pct=round(100*(min(worst,exit_price)/entry-1),4))
+    for i, bar in enumerate(series,1):
+        if not bar:
+            return {"state":"missing","entry":entry}
+        o,h,l,c,_ = bar
+        if i > 1 and (o <= s or o >= t):
+            return finish("stop" if o <= s else "target",o,i)
+        if h >= t and (l <= s or (i == 1 and o > b and c < t)):
+            return {"state":"ambiguous","entry":entry,"day":i}
+        if l <= s:
+            return finish("stop",s,i)
+        if h >= t:
+            return finish("target",t,i)
+        best = max(best, c if i == 1 and o > b else h)
+        worst = min(worst,l)
+    return finish("mark",c,len(series))
+
+
+def review(snapshot, bars, days):
+    rows = []
+    for x in snapshot["rows"]:
+        hist = bars.get(x["code"],{})
+        p = x["plan"]
+        base = hist.get(snapshot["base_date"])
+        line = {k:x[k] for k in ("code","strategy","score","max_score","rank","trial85","trial_source")}
+        line["order"] = p["order"]
+        if not base or abs(base[3]-x["close"]) > .001:
+            line.update(state="missing_or_adjusted")
+        else:
+            series = [hist.get(d) for d in days]
+            line["forward_pct"] = round(100*(series[-1][3]/x["close"]-1),4) if series[-1] else None
+            if "buy" in p:
+                for name in ("target1","target2"):
+                    line[name] = outcome(p, series, name)
+            else:
+                line["state"] = "no_price"
+        rows.append(line)
+    return rows
+
+
+def summarize(rows, target):
+    events = [r.get(target, {"state":r.get("state","missing")}) for r in rows]
+    priced = [e for e in events if e["state"] in ("unfilled","gap_below_stop","target","stop","mark","ambiguous")]
+    filled = [e for e in priced if "entry" in e]
+    done = [e for e in filled if "return_pct" in e]
+    def pct(n,total):
+        return round(100*n/total,2) if total else None
+    def avg(k):
+        return round(statistics.mean(e[k] for e in done),4) if done else None
+    returns = [r["forward_pct"] for r in rows if r.get("forward_pct") is not None]
+    return dict(candidates=len(rows), assessed=len(priced), filled=len(filled), resolved=len(done),
+        ambiguous=sum(e["state"] == "ambiguous" for e in events),
+        fill_pct=pct(len(filled),len(priced)), win_pct=pct(sum(e["return_pct"]>0 for e in done),len(done)),
+        target_pct=pct(sum(e["state"]=="target" for e in done),len(done)),
+        stop_pct=pct(sum(e["state"]=="stop" for e in done),len(done)),
+        expectancy_pct=avg("return_pct"), mean_mfe_pct=avg("mfe_pct"), mean_mae_pct=avg("mae_pct"),
+        forward_mean_pct=round(statistics.mean(returns),4) if returns else None)
+
+
+def tier(score, maximum):
+    # Comparable paper-only bands, never the final market-adjusted rank.
+    if score is None or not maximum:
+        return "unknown"
+    return next(label for cutoff,label in zip((90,80,70,60,50,0),"SABCDE")
+                if score * 100 >= cutoff * maximum)
+
+
+def aggregate():
+    groups = defaultdict(list)
+    for file in sorted((BOOK/"reviews").glob("*.json")):
+        review_data = read(file)
+        for row in review_data["rows"]:
+            kind = row["order"]
+            horizon = str(review_data["sessions"])
+            for scope in ("all", "strategy:"+row["strategy"],
+                          "rank:"+str(row["max_score"])+":"+str(row["rank"] or tier(row["score"],row["max_score"])),
+                          "trial_rank:"+tier(row["trial85"],85),
+                          "source:"+row["trial_source"], "market:"+str(review_data["market_band"])):
+                groups[(horizon, kind, scope)].append(row)
+    return [dict(sessions=int(n), group=group, order=order,
+                 target1=summarize(items,"target1"), target2=summarize(items,"target2"))
+            for (n,order,group),items in sorted(groups.items())]
+
+
+def execute(day, now, mode, verified):
+    inputs = read(Path(".phase_inputs.json"))
+    sessions = inputs["sessions"]
+    idx = sessions.index(day)
+    if inputs["base_date"] != day or day > str(now.date()) or (
+            day == str(now.date()) and (now.hour,now.minute) < (15,30)):
+        raise ValueError("not a completed session")
+    official_path = ROOT/"strategy_hits_base_85_latest.json"
+    official = read(official_path) if official_path.exists() else {}
+    current = (official.get("base_date")==day and official.get("official_publication_allowed") is True
+               and official.get("max_score")==85 and official.get("score_model")=="base_85_market_addon_15")
+    ranking = official if current else read(ROOT/"strategy_hits_provisional_latest.json")
+    if ranking["base_date"] != day or ranking["max_score"] not in (60,85):
+        raise ValueError("invalid publication")
+    if current:
+        check_official(ranking)
+    prior = []
+    for past in reversed(sessions[idx-2:idx]):
+        history = BOOK/"hits"/(past+".json")
+        if not history.exists():
+            break
+        prior.append(set(read(history)))
+    breadth = read(ROOT/"sector_breadth_latest.json")
+    rows = make_rows(ranking, breadth, inputs["atr"], prior)
+    write(BOOK/"hits"/(day+".json"), [x["code"] for x in rows])
+    ranked = sorted(rows,key=lambda x: -(x["trial85"] if x["trial85"] is not None else -1))
+    trial = dict(base_date=day,generated_at=now.isoformat(),official_publication_allowed=False,
+                 model="breadth_shadow_v1", source_run=os.getenv("GITHUB_RUN_ID"),
+                 official85_available=current, fresh_etf_verified=verified and not Path(".phase_cached").exists(), cached_etf=Path(".phase_cached").exists(),
+                 results=ranked, unique_stock_count=len(rows))
+    write(BOOK/"trial_latest.json",trial)
+    # A pre-open morning snapshot supersedes the previous evening's fallback.
+    # Never reconstruct a plan from an already-open session.
+    strategy_day = sessions[idx+1]
+    planned = BOOK/"plans"/(strategy_day+".json")
+    before_open = now < datetime.fromisoformat(strategy_day+"T09:00:00+09:00")
+    if before_open and (not planned.exists() or (mode=="morning" and read(planned)["mode"]=="evening")):
+        snap = dict(strategy_day=strategy_day, base_date=day, created_at=now.isoformat(),
+            mode=mode, run_id=os.getenv("GITHUB_RUN_ID"), model="base_levels_v1",
+            source_sha=os.getenv("SOURCE_REF"), ranking_generated_at=ranking["generated_at"],
+            status=ranking["publication_status"], rows=rows)
+        write(BOOK/"snapshots"/(strategy_day+"-"+mode+".json"),snap)
+        write(planned,snap)
+    for p in sorted((BOOK/"plans").glob("*.json")):
+        if p.stem not in sessions or p.stem > day:
+            continue
+        start = sessions.index(p.stem)
+        frozen = read(p)
+        if start < 1 or frozen["base_date"] != sessions[start-1] or frozen["strategy_day"] != p.stem:
+            continue
+        if datetime.fromisoformat(frozen["created_at"]) >= datetime.fromisoformat(p.stem+"T09:00:00+09:00"):
+            raise ValueError("late snapshot")
+        for n in HORIZONS:
+            if start+n > idx+1:
+                continue
+            path = BOOK/"reviews"/f"{p.stem}-{n}.json"
+            if path.exists() and not read(path)["pending"]:
+                continue
+            dates = sessions[start:start+n]
+            outcome_rows = review(frozen,inputs["bars"],dates)
+            if path.exists():
+                previous = {z["code"]:z for z in read(path)["rows"]}
+                outcome_rows = [previous[z["code"]] if not missing(previous[z["code"]]) else z
+                                for z in outcome_rows]
+            internal = (frozen["rows"][0].get("market_internal") or {}) if frozen["rows"] else {}
+            ratio = internal.get("advancing_ratio")
+            band = "unknown" if ratio is None else "up60" if ratio>=60 else "down40" if ratio<40 else "middle"
+            write(path,dict(strategy_day=p.stem, sessions=n, end_date=dates[-1], market_band=band,
+                            pending=any(map(missing,outcome_rows)),rows=outcome_rows))
+    write(BOOK/"summary.json",dict(as_of=day, generated_at=now.isoformat(), groups=aggregate(),
+          horizons=list(HORIZONS), plan_count=len(list((BOOK/"plans").glob("*.json"))),
+          review_count=len(list((BOOK/"reviews").glob("*.json")))))
+    print("Phase one:",day,"ETF official",current,"trial",len(rows),"snapshot",planned.exists())
+
+
+def missing(row):
+    return row.get("forward_pct") is None or any(row.get(k,{}).get("state")=="missing"
+                                                 for k in ("target1","target2"))
+
+
+def check_official(ranking):
+    from sector_indices import SECTORS
+    sector = read(ROOT/"sector_indices_latest.json")
+    day = ranking["base_date"]
+    expected = {(a["sector"],a["symbol"]) for a in SECTORS}
+    if (sector.get("latest_base_date") != day or sector.get("failure_count") != 0
+        or sector.get("sector_count") != 18 or sector.get("processed_count") != 18
+        or len(sector["results"]) != 18 or {(r["sector"],r["symbol"]) for r in sector["results"]} != expected
+        or not all(r["base_date"]==day and 0 < r["close"] < math.inf for r in sector["results"])):
+        raise ValueError("ETF identity/date mismatch")
+    if (not ranking["results"] or ranking["publication_status"]!="official" or
+        ranking["evaluation_status"]!="official" or ranking["market_max_score"]!=15 or
+        len({r["code"] for r in ranking["results"]}) != ranking["unique_stock_count"]
+        or len(ranking["results"]) != ranking["unique_stock_count"]):
+        raise ValueError("official metadata")
+    for item in ranking["results"]:
+        code = item["code"]
+        f = item["final_evaluation"]
+        b = f["score_breakdown"]
+        parts = [b[k] for k in ("strategy_fit","sector","technical","volume_supply")]
+        total = round(min(85,sum(parts)+f["multi_strategy_bonus"]+f["consecutive_hit_bonus"]),1)
+        if (item["base_date"]!=day or item["metrics"]["base_date"]!=day or item["metrics"]["code"]!=code
+            or f["max_score"]!=85 or f["evaluation_status"]!="official" or f["publication_status"]!="official"
+            or not f["official_publication_allowed"] or b["market"] is not None
+            or not (0<=f["multi_strategy_bonus"]<=3 and 0<=f["consecutive_hit_bonus"]<=2)
+            or not all(0<=v<=cap for v,cap in zip(parts,(35,25,15,10))) or total!=f["final_score"]
+            or read(ROOT/"stocks_base_85"/(code+".json")) != item):
+            raise ValueError("official mismatch: "+code)
+
+
+if __name__ == "__main__":
+    execute(os.environ["BASE_DATE"],datetime.now(JST),os.environ["PLAN_MODE"],
+            os.environ["SECTOR_VALIDATION"]=="success" and os.environ["SECTOR_UPDATE"]=="success")
+
+
+def reuse_etf():
+    """An unsuccessful download may only reuse a verified snapshot for exactly this close."""
+    from sector_indices import SECTORS
+    data = read(ROOT/"sector_indices_latest.json")
+    day = os.environ["BASE_DATE"]
+    expected = {(r["sector"],r["symbol"]) for r in SECTORS}
+    if (data["latest_base_date"] != day or data["sector_count"] != 18
+        or data["failure_count"] or data["processed_count"] != 18 or len(data["results"]) != 18
+        or {(r["sector"],r["symbol"]) for r in data["results"]} != expected
+        or not all(r["base_date"]==day and 0 < r["close"] < math.inf
+                   and r["data_quality_status"]=="ok" for r in data["results"])):
+        raise ValueError("No verified same-session ETF backup")
+    Path(".phase_cached").touch()
+    print("Using verified same-session ETF snapshot",day)
