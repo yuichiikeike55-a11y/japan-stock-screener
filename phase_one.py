@@ -84,7 +84,7 @@ def plan(row, atr):
     b = floor_tick(basis)
     s = floor_tick(min(m["low"], m["previous_low"], m["ma25"]) * .995)
     t = floor_tick(m["high20"])
-    u = floor_tick(max(t+b-s, m.get("high52") or 0))
+    u = floor_tick(max(t+b-s, (m.get("high52") or 0) if m.get("high52_available", True) else 0))
     out["baseline"] = [b, s, t, u]
     reasons = []
     if row["final_evaluation"]["safety"].get("strategy_negated"):
@@ -412,7 +412,9 @@ def reuse_etf():
         or data["failure_count"] or data["processed_count"] != 18 or len(data["results"]) != 18
         or {(r["sector"],r["symbol"]) for r in data["results"]} != expected
         or not all(r["base_date"]==day and 0 < r["close"] < math.inf
-                   and r["data_quality_status"]=="ok" for r in data["results"])):
+                   and r["data_quality_status"]=="ok"
+                   and r.get("history_validation")=="xtks_consecutive_v1" for r in data["results"])):
         raise ValueError("No verified same-session ETF backup")
     Path(".phase_cached").touch()
     print("Using verified same-session ETF snapshot",day)
+
