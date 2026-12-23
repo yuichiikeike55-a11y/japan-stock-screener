@@ -18,6 +18,7 @@ import os
 import sys
 from datetime import date
 from pathlib import Path
+from trend_contract import validate_ranking_trends, verify_sector_snapshot
 
 OFFICIAL_FILE = Path("output/strategy_hits_latest.json")
 DIAGNOSTIC_FILE = Path(
@@ -276,6 +277,15 @@ def check_official_row(row, current_external=None):
         fail(f"{code}: rank mismatch {rank} != {expected_rank}")
 
 
+def check_trend_contract(data, expected, sector_required):
+    try:
+        lookup = (verify_sector_snapshot(read_file(Path("output/sector_indices_latest.json")), expected)
+                  if sector_required else None)
+        validate_ranking_trends(data, sector_required, lookup)
+    except (ValueError, KeyError, TypeError) as exc:
+        fail(f"mandatory trend disclosure: {exc}")
+
+
 def validate_official(data, expected):
     rows = check_common(data, expected)
 
@@ -303,6 +313,7 @@ def validate_official(data, expected):
         except (ValueError, TypeError, KeyError, OverflowError) as error:
             fail(f"external market validation failed: {error}")
 
+    check_trend_contract(data, expected, True)
     for row in rows:
         check_official_row(row, current_external)
 
@@ -423,6 +434,8 @@ def validate_provisional(data, expected):
         85: {"market"},
         60: {"sector", "market"},
     }[max_score]
+
+    check_trend_contract(data, expected, "sector" not in expected_missing)
 
     if set(data.get("missing_components", [])) != expected_missing:
         fail("top-level missing_components mismatch")

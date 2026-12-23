@@ -3,6 +3,9 @@ import json
 import os
 import re
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from trend_contract import validate_ranking_trends
 
 RANKING = Path("output/strategy_hits_latest.json")
 STOCK_DIR = Path("output/stocks")
@@ -26,9 +29,11 @@ def write_plugin_ranking(ranking, mode, stocks):
             "primary_strategy": stock.get("primary_strategy"),
             "score": stock["final_evaluation"]["final_score"],
             "rank": stock["final_evaluation"]["final_rank"],
+            "trend_summary": stock["trend_summary"],
         }
         for code, stock in stocks.items()
     ]
+    summary["trend_table_markdown"] = ranking["trend_table_markdown"]
     folder = Path("output/plugin")
     folder.mkdir(parents=True, exist_ok=True)
     temporary = folder / f".{mode}.json.tmp"
@@ -73,6 +78,11 @@ def main():
 
     if data.get("unique_stock_count") != len(results):
         stop("銘柄件数が一致しません")
+
+    try:
+        validate_ranking_trends(data, "sector" not in data.get("missing_components", []))
+    except (ValueError, KeyError, TypeError) as exc:
+        stop(f"mandatory trend disclosure: {exc}")
 
     output = {}
 

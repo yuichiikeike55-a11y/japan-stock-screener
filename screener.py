@@ -14,6 +14,7 @@ import urllib.request
 from bs4 import BeautifulSoup
 
 from market_data_runner import external_missing, validate_external_market
+from trend_contract import SECTOR_FIELDS, build_summary, trend_table, verify_sector_snapshot
 
 JST = ZoneInfo("Asia/Tokyo")
 
@@ -2082,6 +2083,7 @@ def score_sector_25(
         "sector_count": sector_count,
         "sector": sector_row.get("sector"),
         "sector_base_date": sector_row.get("base_date"),
+        **{key: sector_row.get(key) for key in SECTOR_FIELDS},
         "data_quality_status": sector_row.get(
             "data_quality_status", "ok"
         ),
@@ -2424,6 +2426,12 @@ def load_sector_evaluation_data(base_date):
     # 相対順位作成
     # --------------------------------------------------------
 
+    try:
+        verify_sector_snapshot(data, expected_date)
+    except ValueError as exc:
+        return {"status": "stopped", "reason": "sector_trend_invalid: " + str(exc),
+                "results": [], "rank_map": {}}
+
     rank_map = (
         build_sector_relative_ranks(
             results
@@ -2581,6 +2589,7 @@ def attach_sector_scores_to_hits(
                 "stop_reason": reason,
                 "sector_score": None,
                 "sector_data_global_unavailable": True,
+                "normalized_sector": normalize_sector17_name(stock.get("metrics", {}).get("sector17")),
             }
 
 
@@ -5401,6 +5410,11 @@ def main():
         print("[OUTPUT SAVED]", path, flush=True)
 
     def build_payload(status, rows, **extra):
+        if status in ("official", "provisional"):
+            sector_required = "sector" not in extra.get("missing_components", [])
+            for row in rows:
+                row["trend_summary"] = build_summary(row, expected_date, sector_required)
+            extra["trend_table_markdown"] = trend_table(rows)
         return {
             "generated_at": generated_at,
             "base_date": expected_date,

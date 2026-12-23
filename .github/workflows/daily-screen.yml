@@ -60,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           cp -- .screener-source/{screener,sector_indices,market_data_runner,validate_screening_output}.py .
-          cp -- .screener-source/{phase_one,sector_breadth,test_phase_one,test_sector_recovery}.py .
+          cp -- .screener-source/{phase_one,sector_breadth,test_phase_one,test_sector_recovery,trend_contract,test_trend_contract}.py .
           mkdir -p market_data scripts
           cp -- .screener-source/market_data/*.py market_data/
           cp -- .screener-source/scripts/export_stock_json.py scripts/
@@ -181,7 +181,7 @@ jobs:
 
       - name: Check Python syntax
         run: |
-          python -m unittest test_phase_one test_sector_recovery
+          python -m unittest test_phase_one test_sector_recovery test_trend_contract
           python -m py_compile \
             market_data_runner.py \
             sector_indices.py \
@@ -282,6 +282,8 @@ jobs:
                       "STOP: sector row date mismatch"
                   )
 
+          from trend_contract import verify_sector_snapshot
+          verify_sector_snapshot(data, expected)
           print("18 sector validation OK")
           PY
       - name: Run four-strategy stock screener
@@ -790,6 +792,10 @@ jobs:
           ranking["results"].sort(key=lambda row: row["final_evaluation"]["final_score"], reverse=True)
           official = {key: ranking[key] for key in ("base_date", "generated_at", "unique_stock_count", "results")}
           official.update(metadata)
+          from trend_contract import trend_table, validate_ranking_trends, verify_sector_snapshot
+          official["trend_table_markdown"] = trend_table(official["results"])
+          lookup = verify_sector_snapshot(json.loads((root / "sector_indices_latest.json").read_text()), official["base_date"])
+          validate_ranking_trends(official, True, lookup)
           official["consecutive_hit_history_dates"] = [day for day in previous_dates if day in prior_hits]
           from phase_one import check_official
           check_official(official)
