@@ -23,6 +23,130 @@ def prices(close=102):
 
 @patch.dict(os.environ, BASE_DATE=DAY)
 class TestRecovery(unittest.TestCase):
+    def setUp(self):
+        # Synthetic fixtures use business days, not an invented exchange calendar.
+        # Production obtains actual XTKS sessions in trading_sessions().
+        calendar = patch.object(etf, "trading_sessions", side_effect=pd.bdate_range)
+        calendar.start()
+        self.addCleanup(calendar.stop)
+
+    def test_healthy_history_needs_no_extra_fetch(self):
+        data = prices()
+        with patch.object(etf.yf, "download", return_value=data) as get:
+            result = etf.download_history("1617.T")
+        self.assertEqual(get.call_count, 1)
+        pd.testing.assert_frame_equal(result, data)
+
+    @patch.dict(os.environ, BASE_DATE="2026-12-23")
+    def test_dec21_missing_session_recovered_by_exact_date(self):
+        data = prices()
+        data.index = pd.bdate_range(end="2026-12-23", periods=260)
+        gap = pd.Timestamp("2026-12-21")
+        original = data.drop(gap)
+        short = data.loc[:gap].tail(9)
+        with patch.object(etf.yf, "download", side_effect=[original, short]) as get:
+            result = etf.download_history("1617.T")
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(get.call_args_list[1].kwargs["end"], "2026-12-22")
+        self.assertEqual(result.attrs["recovered_history_dates"], ["2026-12-21"])
+        pd.testing.assert_frame_equal(result, data, check_freq=False)
+        self.assertNotIn(gap, original.index)
+        aligned, flags = etf.align_trading_history(result, data.index[-1])
+        self.assertFalse(flags)
+        self.assertFalse(pd.isna(etf.calculate_metrics(aligned).iloc[-1].ma25))
+
+    def test_historical_partial_agrees_and_can_be_repaired(self):
+        data = prices()
+        gap = data.index[-3]
+        partial = data.copy()
+        partial.loc[gap, "Close"] = np.nan
+        with patch.object(etf.yf, "download", side_effect=[partial, data.loc[:gap].tail(9)]):
+            result = etf.download_history("1617.T")
+        self.assertEqual(result.loc[gap, "Close"], data.loc[gap, "Close"])
+        self.assertTrue(pd.isna(partial.loc[gap, "Close"]))
+
+    def test_historical_partial_conflict_is_not_overwritten(self):
+        data = prices()
+        gap = data.index[-3]
+        partial = data.copy()
+        partial.loc[gap, ["Close", "Volume"]] = [np.nan, 999]
+        with patch.object(etf.yf, "download", side_effect=[partial, data.loc[:gap].tail(9)]) as get:
+            with self.assertRaisesRegex(etf.HistoricalGapError, "conflicting partial Volume"):
+                etf.download_history("1617.T")
+        self.assertEqual(get.call_count, 2)
+
+    def test_historical_overlap_conflict_stops(self):
+        data = prices()
+        gap = data.index[-3]
+        original = data.drop(gap)
+        short = data.loc[:gap].tail(9).copy()
+        short.iloc[-2, 4] += 1
+        with patch.object(etf.yf, "download", side_effect=[original, short]) as get:
+            with self.assertRaisesRegex(etf.HistoricalGapError, "conflicting overlap"):
+                etf.download_history("1617.T")
+        self.assertEqual(get.call_count, 2)
+
+    def test_historical_missing_on_retry_stops(self):
+        data = prices()
+        gap = data.index[-3]
+        with patch.object(etf.yf, "download", side_effect=[data.drop(gap), data.loc[:gap].iloc[:-1]]):
+            with self.assertRaisesRegex(etf.HistoricalGapError, str(gap.date())):
+                etf.download_history("1617.T")
+
+    def test_historical_insufficient_overlap_stops(self):
+        data = prices()
+        gap = data.index[-3]
+        with patch.object(etf.yf, "download", side_effect=[data.drop(gap), data.loc[:gap].tail(3)]):
+            with self.assertRaisesRegex(etf.HistoricalGapError, "insufficient preceding"):
+                etf.download_history("1617.T")
+
+    def test_historical_multiple_gaps_all_or_nothing(self):
+        data = prices()
+        gaps = data.index[-5:-3]
+        missing = data.drop(gaps)
+        valid = data.loc[:gaps[0]].tail(9)
+        invalid = data.loc[:gaps[1]].tail(9).copy()
+        invalid.loc[gaps[1], "Volume"] = -1
+        with patch.object(etf.yf, "download", side_effect=[missing, valid, invalid]):
+            with self.assertRaises(etf.HistoricalGapError):
+                etf.download_history("1617.T")
+        self.assertTrue(all(d not in missing.index for d in gaps))
+
+    def test_historical_recovery_never_fills_target_from_archive(self):
+        data = prices()
+        with patch.object(etf, "_fetch") as fetch:
+            with self.assertRaisesRegex(etf.HistoricalGapError, "latest session must be fresh"):
+                etf.repair_required_history("1617.T", data.iloc[:-1], data.index[-1])
+        fetch.assert_not_called()
+
+    def test_historical_recovery_bound(self):
+        data = prices()
+        gaps = data.index[-7:-1]
+        with patch.object(etf.yf, "download", return_value=data.drop(gaps)) as get:
+            with self.assertRaisesRegex(etf.HistoricalGapError, "repair limit exceeded"):
+                etf.download_history("1617.T")
+        self.assertEqual(get.call_count, 1)
+
+    @patch.dict(os.environ, BASE_DATE="2026-12-23")
+    def test_all_18_historical_gaps_recover_without_changing_scores(self):
+        data = prices()
+        data.index = pd.bdate_range(end="2026-12-23", periods=260)
+        gap = pd.Timestamp("2026-12-21")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            with patch.multiple(etf, OUTPUT_DIR=out, HISTORY_DIR=out/"history",
+                                LATEST_FILE=out/"latest.json", STATUS_FILE=out/"status.json"), patch.object(
+                    etf.yf, "download", side_effect=[data.drop(gap), data.loc[:gap].tail(9)]*18) as get:
+                etf.main()
+            self.assertEqual(get.call_count, 36)
+            payload = json.loads((out/"latest.json").read_text())
+            self.assertEqual(payload["processed_count"], 18)
+            self.assertEqual(payload["failure_count"], 0)
+            for row in payload["results"]:
+                self.assertEqual(row["base_date"], "2026-12-23")
+                self.assertEqual(row["recovered_history_dates"], ["2026-12-21"])
+                self.assertAlmostEqual(row["ma25"], data.Close.tail(25).mean())
+
     def test_recent_only_replaces_missing_close(self):
         full = prices(np.nan)
         full.columns = pd.MultiIndex.from_product([full.columns, ["1617.T"]])
