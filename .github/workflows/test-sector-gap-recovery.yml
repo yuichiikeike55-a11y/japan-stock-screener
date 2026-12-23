@@ -1,0 +1,21 @@
+name: Test historical ETF gap recovery
+on:
+  pull_request:
+    paths:
+      - 'sector_indices.py'
+      - 'test_sector_recovery.py'
+      - '.github/workflows/test-sector-gap-recovery.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pandas numpy yfinance exchange-calendars
+      - run: python -m unittest -v test_sector_recovery

@@ -211,6 +211,13 @@ def repair_1629_split_bars(df):
 
 
 FIELDS = ["Open", "High", "Low", "Close", "Volume"]
+MAX_HISTORICAL_GAPS = 5
+RECOVERY_LOOKBACK_DAYS = 14
+MIN_PRIOR_OVERLAP = 3
+
+
+class HistoricalGapError(ValueError):
+    """An observed required history gap was not safely repaired."""
 
 
 def _fetch(symbol, target, days, end_offset):
@@ -249,6 +256,70 @@ def _valid_bar(row):
             and 0 < l <= min(o, c) <= max(o, c) <= h and v >= 0)
 
 
+def _same_value(field, first, second):
+    # Volume is a count, never allow a relative rounding tolerance.
+    return (first == second if field == "Volume" else
+            math.isclose(first, second, rel_tol=0, abs_tol=1e-6))
+
+
+def repair_required_history(symbol, history, target):
+    """Recover missing required historical bars using date-bounded fresh fetches.
+
+    Never fill the requested latest session here, change existing valid bars,
+    or shorten the 26-session requirement. A gap is repaired only when every
+    common complete bar agrees and at least three preceding bars match.
+    """
+    sessions = trading_sessions(history.index[0], target)
+    if len(sessions) < 26 or sessions[-1] != target:
+        raise HistoricalGapError("invalid target trading session")
+    required = sessions[-26:]
+    aligned = history.reindex(required)
+    gaps = list(required[~aligned[FIELDS].apply(_valid_bar, axis=1)])
+    if not gaps:
+        return history
+    gap_dates = ",".join(str(d.date()) for d in gaps)
+    prefix = "invalid or missing required sector history sessions: " + gap_dates
+    if target in gaps:
+        raise HistoricalGapError(prefix + "; latest session must be fresh")
+    if len(gaps) > MAX_HISTORICAL_GAPS:
+        raise HistoricalGapError(prefix + "; repair limit exceeded")
+    # Preserve the original history and only commit all approved repairs together.
+    original = history.copy()
+    repairs = {}
+    for gap in gaps:
+        try:
+            recent = _fetch(symbol, gap, RECOVERY_LOOKBACK_DAYS, 1)
+            if gap not in recent.index or not _valid_bar(recent.loc[gap]):
+                raise ValueError("gap bar unavailable or invalid")
+            overlap = [d for d in recent.index.intersection(original.index)
+                       if d < gap and _valid_bar(original.loc[d])]
+            if len(overlap) < MIN_PRIOR_OVERLAP:
+                raise ValueError("insufficient preceding overlapping bars")
+            for d in overlap:
+                if not _valid_bar(recent.loc[d]):
+                    raise ValueError(f"invalid overlap {d.date()}")
+                if any(not _same_value(k, original.loc[d, k], recent.loc[d, k])
+                       for k in FIELDS):
+                    raise ValueError(f"conflicting overlap {d.date()}")
+            bar = recent.loc[gap, FIELDS]
+            if gap in original.index:
+                for k in FIELDS:
+                    old = original.loc[gap, k]
+                    if math.isfinite(old) and not _same_value(k, old, bar[k]):
+                        raise ValueError(f"conflicting partial {k}")
+            repairs[gap] = bar
+        except Exception as exc:
+            raise HistoricalGapError(prefix + f"; {symbol} {gap.date()}: {exc}") from exc
+    repaired = history.reindex(history.index.union(pd.DatetimeIndex(gaps))).sort_index()
+    for gap, bar in repairs.items():
+        repaired.loc[gap, FIELDS] = bar
+        print("[ETF HISTORICAL GAP RECOVERED]", symbol, str(gap.date()), flush=True)
+    repaired.attrs.update(history.attrs)
+    repaired.attrs["recovered_history_dates"] = [str(d.date()) for d in gaps]
+    repaired.attrs["recovered_history_route"] = "same_provider_date_bounded_v1"
+    return repaired
+
+
 def download_history(symbol):
     raw = os.environ.get("BASE_DATE", "").strip()
     target = pd.Timestamp(raw).normalize() if raw else None
@@ -276,7 +347,13 @@ def download_history(symbol):
                         raise ValueError("conflicting " + k)
                 history.loc[target, FIELDS] = bar[FIELDS]
             history.attrs["retrieval_route"] = route
+            if target is not None:
+                history = repair_required_history(symbol, history, target)
             return history
+        except HistoricalGapError:
+            # Leave the failed candidate unpublished; a later whole-run retry
+            # may re-download the series, but never bypass a detected conflict.
+            raise
         except Exception as exc:
             errors.append(f"{route}: {exc}")
             print("[ETF RETRY]", symbol, errors[-1], flush=True)
@@ -573,6 +650,8 @@ def main(cache=None):
 
             record["history_validation"] = "xtks_consecutive_v1"
             record["retrieval_route"] = route
+            record["recovered_history_dates"] = original.attrs.get("recovered_history_dates", [])
+            record["recovered_history_route"] = original.attrs.get("recovered_history_route")
             cache[key] = original
             latest_results.append(record)
 
