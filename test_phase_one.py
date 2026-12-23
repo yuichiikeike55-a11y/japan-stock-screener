@@ -80,3 +80,32 @@ class Simulation(unittest.TestCase):
                 self.assertTrue(p.read(p.BOOK/"summary.json")["groups"])
             finally:
                 os.chdir(cwd)
+
+
+    def test_etf_cache_requires_guarded_same_session(self):
+        from unittest.mock import patch
+        import sector_indices as si
+        cwd = Path.cwd()
+        with TemporaryDirectory() as tmp:
+            try:
+                os.chdir(tmp)
+                rows = [dict(sector=r["sector"], symbol=r["symbol"], base_date="2026-12-22",
+                             close=100, data_quality_status="ok") for r in si.SECTORS]
+                payload = dict(latest_base_date="2026-12-22", sector_count=18,
+                               processed_count=18, failure_count=0, results=rows)
+                path = p.ROOT / "sector_indices_latest.json"
+                with patch.dict(os.environ, BASE_DATE="2026-12-22"):
+                    p.write(path, payload)
+                    with self.assertRaises(ValueError):
+                        p.reuse_etf()
+                    for row in rows:
+                        row["history_validation"] = "xtks_consecutive_v1"
+                    p.write(path, payload)
+                    p.reuse_etf()
+                    self.assertTrue(Path(".phase_cached").exists())
+                    rows[0]["base_date"] = "2026-12-21"
+                    p.write(path, payload)
+                    with self.assertRaises(ValueError):
+                        p.reuse_etf()
+            finally:
+                os.chdir(cwd)
