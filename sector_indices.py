@@ -150,7 +150,8 @@ def validate_ohlcv(df):
         )
 
     invalid_price = (
-        (x["Open"] <= 0)
+        (~np.isfinite(x[["Open", "High", "Low", "Close"]]).all(axis=1))
+        | (x["Open"] <= 0)
         | (x["High"] <= 0)
         | (x["Low"] <= 0)
         | (x["Close"] <= 0)
@@ -221,7 +222,7 @@ def _fetch(symbol, target, days, end_offset):
             "end": str((target + pd.Timedelta(days=end_offset)).date()),
         }
     df = yf.download(symbol, interval="1d", auto_adjust=False, progress=False,
-                     threads=False, **window)
+                     threads=False, keepna=True, **window)
     if df is None or df.empty:
         raise ValueError("empty download")
     df = df.copy()
@@ -274,7 +275,6 @@ def download_history(symbol):
                     if math.isfinite(original[k]) and not math.isclose(original[k], bar[k], rel_tol=1e-7):
                         raise ValueError("conflicting " + k)
                 history.loc[target, FIELDS] = bar[FIELDS]
-            history = history.dropna(subset=["Close"])
             history.attrs["retrieval_route"] = route
             return history
         except Exception as exc:
@@ -282,6 +282,39 @@ def download_history(symbol):
             print("[ETF RETRY]", symbol, errors[-1], flush=True)
     raise ValueError("; ".join(errors))
 
+
+def trading_sessions(start, end):
+    import exchange_calendars as xcals
+    sessions = pd.DatetimeIndex(xcals.get_calendar("XTKS").sessions_in_range(start, end))
+    if sessions.tz is not None:
+        sessions = sessions.tz_localize(None)
+    return sessions.normalize()
+
+
+def align_trading_history(df, target):
+    """Use exchange session positions rather than positions of surviving rows.
+
+    26 consecutive valid daily bars are needed for the mandatory sector metrics
+    (including current and preceding 25MA). Optional longer metrics become null
+    if their actual session windows are incomplete.
+    """
+    if df.empty or len(df) < 75:
+        raise ValueError("insufficient validated daily history")
+    sessions = trading_sessions(df.index[0], target)
+    if len(sessions) < 26 or sessions[-1] != target:
+        raise ValueError("invalid target trading session")
+    aligned = df.reindex(sessions)
+    valid = aligned[FIELDS].apply(_valid_bar, axis=1)
+    recent = valid.tail(26)
+    if not recent.all():
+        missing = ",".join(d.strftime("%Y-%m-%d") for d in recent.index[~recent])
+        raise ValueError("invalid or missing required sector history sessions: " + missing)
+    flags = []
+    if not valid.all():
+        flags.append("history_gap_outside_required_window")
+        # Keep date positions, but never let an invalid bar enter a rolling metric.
+        aligned.loc[~valid, FIELDS] = np.nan
+    return aligned, flags
 
 def calculate_metrics(df):
     x = df.copy()
@@ -295,6 +328,8 @@ def calculate_metrics(df):
     x["ma25"] = close.rolling(25).mean()
     x["ma75"] = close.rolling(75).mean()
     x["rsi14"] = calc_rsi(close, 14)
+    if close.isna().any():
+        x["rsi14"] = np.nan
 
     x["high20"] = high.rolling(20).max()
     x["low20"] = low.rolling(20).min()
@@ -529,10 +564,14 @@ def main(cache=None):
                     "BASE_DATE bar invalid after quality checks"
                 )
 
+            target = requested_date if requested_date is not None else df.index[-1]
+            df, history_flags = align_trading_history(df, target)
+            flags.extend(history_flags)
             record = build_latest_record(
                 info, df, flags
             )
 
+            record["history_validation"] = "xtks_consecutive_v1"
             record["retrieval_route"] = route
             cache[key] = original
             latest_results.append(record)
@@ -700,3 +739,4 @@ if __name__ == "__main__":
                 flush=True,
             )
             time.sleep(retry_seconds)
+
