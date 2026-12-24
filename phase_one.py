@@ -8,7 +8,8 @@ import math
 import os
 import statistics
 
-from order_optimizer import MODEL as OPTIMIZER_MODEL, confirmed_pivots, plan_v2, score_v2
+from order_optimizer import (MODEL as OPTIMIZER_MODEL, V3_MODEL, confirmed_pivots,
+                             plan_v2, score_v2, plan_v3, score_v3)
 
 ROOT = Path("output")
 BOOK = ROOT / "evaluation"
@@ -40,8 +41,9 @@ def capture(universe, metrics, prices, day, normalize):
     pending = set()
     for p in (BOOK / "plans").glob("*.json"):
         if sessions[0] <= p.stem <= day:
-            pending.update(x["code"] for x in read(p)["rows"])
-    bars, atr, pivots = {}, {}, {}
+            snap = read(p)
+            pending.update(x["code"] for x in snap["rows"] + snap.get("v3_rows", []))
+    bars, atr, pivots, windows = {}, {}, {}, {}
     for ticker, frame in prices.items():
         code = ticker.removesuffix(".T")
         if frame is None or frame.empty:
@@ -62,9 +64,10 @@ def capture(universe, metrics, prices, day, normalize):
         if len(window) == 15 and all(window):
             atr[code] = sum(max(b[1], a[3])-min(b[2], a[3])
                             for a, b in zip(window, window[1:])) / 14
-            pivots[code] = confirmed_pivots([data.get(k) for k in sessions[pos-19:pos+1]], atr[code])
+            windows[code] = [data.get(k) for k in sessions[pos-19:pos+1]]
+            pivots[code] = confirmed_pivots(windows[code], atr[code])
     write(Path(".phase_inputs.json"), dict(base_date=day, sessions=sessions,
-                                          bars=bars, atr=atr, pivots=pivots, universe=len(universe)))
+                                          bars=bars, atr=atr, pivots=pivots, windows=windows, universe=len(universe)))
 
 
 def floor_tick(x):
@@ -188,6 +191,82 @@ def make_rows(ranking, breadth, atr, prior=(), pivots=None):
             market_internal=row.get("market_evaluation",{}).get("market_internal"),
             credit_ratio=None, plan=order, trend_summary=row.get("trend_summary"),
             optimized_plan=optimized, optimized_evaluation=evaluation))
+    return result
+
+
+def make_v3_rows(ranking, inputs, base_rows, expanded=None):
+    """Source screening thresholds are unchanged. Add only genuine extra hits
+    from the uncapped 25MA result. Never mix dates or change official scores.
+    """
+    day=ranking["base_date"]
+    codes={r["code"] for r in base_rows}
+    source={r["code"]:r for r in ranking["results"]}
+    if set(source)!=codes:
+        raise ValueError("v3 baseline code mismatch")
+    coverage="unavailable"
+    extra=[]
+    if isinstance(expanded,dict) and expanded.get("base_date")==day:
+        proposed=expanded.get("results")
+        if isinstance(proposed,list):
+            extra_codes=[r.get("code") for r in proposed]
+            if len(set(extra_codes))==len(extra_codes) and not codes.intersection(extra_codes) and all(
+                r.get("base_date")==day and r.get("metrics",{}).get("base_date")==day
+                and r.get("metrics",{}).get("code")==r.get("code") for r in proposed):
+                extra=proposed
+                coverage="all_uncapped_25ma_hits"
+    out=[]
+    for row in list(source.values())+extra:
+        code=row["code"]
+        p=plan_v3(row,inputs["atr"].get(code),inputs.get("windows",{}).get(code))
+        ev=score_v3(row,p)
+        # Price eligibility alone must not be described as a buy signal.
+        tr=row.get("trend_summary") or {}
+        both_down=tr.get("stock_ma25_direction")==tr.get("sector_ma25_direction")=="down"
+        decision=("watch" if p["order"]=="paper" and not both_down and ev["rank"] is None
+                  else "eligible" if p["order"]=="paper" and not both_down and ev["rank"] in ("S","A","B")
+                  else "skip")
+        old=plan_v2(row,inputs["atr"].get(code),inputs.get("pivots",{}).get(code))
+        out.append(dict(code=code,name=row["name"],strategy=row["primary_strategy"],
+                        close=row["metrics"]["close"],source="original" if code in codes else "uncapped_25ma",
+                        plan=p,evaluation=ev,price_eligible=p["order"]=="paper",entry_decision=decision,
+                        trend_summary=tr,v2_plan=old,official_publication_allowed=False))
+    return out,coverage
+
+
+def v3_review(rows, snapshot, bars, days):
+    """Compare frozen v2 and v3 on the original cohort and expanded cohort
+    separately; no retroactive recomputation of orders.
+    """
+    result=[]
+    for row in rows:
+        hist=bars.get(row["code"],{})
+        base=hist.get(snapshot["base_date"])
+        valid=base and abs(base[3]-row["close"])<=.001
+        series=[hist.get(d) for d in days]
+        x=dict(code=row["code"],source=row["source"],entry_decision=row["entry_decision"])
+        for prefix,k in (("v2","v2_plan"),("v3","plan")):
+            p=row[k]
+            x[prefix+"_order"]=p["order"]
+            if p["order"]=="paper":
+                x[prefix+"_outcomes"]={t:outcome(p,series,t) if valid else {"state":"missing"}
+                                       for t in ("target1","target2")}
+        result.append(x)
+    return result
+
+
+def v3_aggregate():
+    groups=defaultdict(list)
+    for path in sorted((BOOK/"v3_reviews").glob("*.json")):
+        data=read(path)
+        for row in data["rows"]:
+            groups[(data["sessions"],row["source"])].append(row)
+    result=[]
+    for (n,source), rows in sorted(groups.items()):
+        item=dict(sessions=n,source=source,common_candidates=len(rows))
+        for model in ("v2","v3"):
+            eligible=[r[model+"_outcomes"] for r in rows if r[model+"_order"]=="paper"]
+            item[model]=dict(eligible=len(eligible),**{k:summarize(eligible,k) for k in ("target1","target2")})
+        result.append(item)
     return result
 
 
@@ -363,6 +442,26 @@ def execute(day, now, mode, verified):
         original_eligible=sum(r["plan"]["order"]=="paper" for r in rows),
         optimized_eligible=sum(r["optimized_plan"]["order"]=="paper" for r in rows),
         results=optimizer_rows))
+    # v3 shadow output; missing expanded input is explicitly reported.
+    expanded_path=Path(".phase_expanded.json")
+    try:
+        expanded=read(expanded_path) if expanded_path.exists() else None
+    except (OSError,ValueError):
+        expanded=None
+    v3_rows,coverage=make_v3_rows(ranking,inputs,rows,expanded)
+    v3_rows.sort(key=lambda r:(r["evaluation"]["max_score"],
+        -1 if r["evaluation"]["score"] is None else r["evaluation"]["score"]),reverse=True)
+    write(BOOK/"optimizer_v3_latest.json",dict(base_date=day,generated_at=now.isoformat(),
+        model=V3_MODEL,official_publication_allowed=False,evaluation_status="paper_trial",
+        source_ref=os.getenv("SOURCE_REF"),source_ranking_status=ranking["publication_status"],
+        market_adjustment="not_applied",expanded_coverage=coverage,
+        entry_policy="price_eligible_and_B_or_better_and_not_both_MA25_down",
+        original_stock_count=len(rows),unique_stock_count=len(v3_rows),
+        extra_stock_count=len(v3_rows)-len(rows),
+        price_eligible=sum(r["price_eligible"] for r in v3_rows),
+        entry_eligible=sum(r["entry_decision"]=="eligible" for r in v3_rows),
+        v2_combinations=sum(r["v2_plan"]["candidate_count"] for r in v3_rows),
+        v3_combinations=sum(r["plan"]["candidate_count"] for r in v3_rows),results=v3_rows))
     # A pre-open morning snapshot supersedes the previous evening's fallback.
     # Never reconstruct a plan from an already-open session.
     strategy_day = sessions[idx+1]
@@ -372,7 +471,7 @@ def execute(day, now, mode, verified):
         snap = dict(strategy_day=strategy_day, base_date=day, created_at=now.isoformat(),
             mode=mode, run_id=os.getenv("GITHUB_RUN_ID"), model="base_levels_v1",
             source_sha=os.getenv("SOURCE_REF"), ranking_generated_at=ranking["generated_at"],
-            status=ranking["publication_status"], rows=rows)
+            status=ranking["publication_status"], rows=rows, v3_rows=v3_rows)
         write(BOOK/"snapshots"/(strategy_day+"-"+mode+".json"),snap)
         write(planned,snap)
     for p in sorted((BOOK/"plans").glob("*.json")):
@@ -387,6 +486,23 @@ def execute(day, now, mode, verified):
         for n in HORIZONS:
             if start+n > idx+1:
                 continue
+            if "v3_rows" in frozen:
+                v3_path=BOOK/"v3_reviews"/f"{p.stem}-{n}.json"
+                if not v3_path.exists() or read(v3_path).get("pending",True):
+                    v3_dates=sessions[start:start+n]
+                    outcomes=v3_review(frozen["v3_rows"],frozen,inputs["bars"],v3_dates)
+                    if v3_path.exists():
+                        old={r["code"]:r for r in read(v3_path)["rows"]}
+                        for r in outcomes:
+                            for k in ("v2_outcomes","v3_outcomes"):
+                                previous=old.get(r["code"],{}).get(k,{})
+                                for t,event in previous.items():
+                                    if event["state"]!="missing":
+                                        r.setdefault(k,{})[t]=event
+                    pending=any(e["state"]=="missing" for r in outcomes for k in ("v2_outcomes","v3_outcomes")
+                                for e in r.get(k,{}).values())
+                    write(v3_path,dict(strategy_day=p.stem,sessions=n,end_date=v3_dates[-1],
+                                        pending=pending,rows=outcomes))
             path = BOOK/"reviews"/f"{p.stem}-{n}.json"
             if path.exists() and not read(path)["pending"]:
                 continue
@@ -407,6 +523,9 @@ def execute(day, now, mode, verified):
     write(BOOK/"optimizer_v2_summary.json",dict(as_of=day,generated_at=now.isoformat(),
         model=OPTIMIZER_MODEL,official_publication_allowed=False,horizons=list(HORIZONS),
         comparison=optimizer_aggregate()))
+    write(BOOK/"optimizer_v3_summary.json",dict(as_of=day,generated_at=now.isoformat(),
+        model=V3_MODEL,official_publication_allowed=False,horizons=list(HORIZONS),
+        comparison=v3_aggregate()))
     print("Phase one:",day,"ETF official",current,"trial",len(rows),"snapshot",planned.exists())
 
 
