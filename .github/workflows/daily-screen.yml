@@ -640,6 +640,18 @@ jobs:
                   assert ev["score"] is None and ev["rank"] is None
               if ev["score"] is not None and ev["score"] >= 70:
                   assert ev["screen_contract"]["matched"] and ev["entry_decision"] == "eligible"
+          performance = json.loads(Path("output/evaluation/strategy_performance_latest.json").read_text())
+          assert performance["official_publication_allowed"] is False
+          assert performance["as_of"] == trial["base_date"] and len(performance["groups"]) == 24
+          for item in performance["groups"]:
+              cohorts = item["cohorts"]
+              assert cohorts["selected_eligible"]["orders"] <= cohorts["independent_eligible"]["orders"] <= cohorts["reference_confirmed"]["orders"] <= item["screened"]
+              for value in cohorts.values():
+                  for target in ("target1", "target2"):
+                      result = value[target]
+                      assert result["resolved"] <= result["filled"] <= result["assessed"] <= result["candidates"]
+                      if not result["resolved"]:
+                          assert result["win_pct"] is None
           print("[PAPER LEDGER VALIDATED WITHOUT PUSH]", trial["base_date"], trial["unique_stock_count"])
           PYTEST
 
