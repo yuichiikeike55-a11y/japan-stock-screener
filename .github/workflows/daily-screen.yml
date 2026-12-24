@@ -299,7 +299,7 @@ jobs:
           rm -f output/strategy_hits_latest.json \
             output/strategy_hits_provisional_latest.json \
             output/strategy_hits_diagnostic_latest.json
-          rm -f .phase_inputs.json output/sector_breadth_latest.json
+          rm -f .phase_inputs.json .phase_expanded.json output/sector_breadth_latest.json
           PHASE_ONE=1 python screener.py
 
 
@@ -595,6 +595,13 @@ jobs:
           assert optimizer["base_date"] == trial["base_date"] and optimizer["unique_stock_count"] == trial["unique_stock_count"]
           assert all(row["optimized_evaluation"]["official_publication_allowed"] is False
                      for row in optimizer["results"])
+          v3 = json.loads(Path("output/evaluation/optimizer_v3_latest.json").read_text())
+          assert v3["official_publication_allowed"] is False and v3["base_date"] == trial["base_date"]
+          assert v3["unique_stock_count"] == len(v3["results"]) >= trial["unique_stock_count"]
+          for row in v3["results"]:
+              assert row["evaluation"]["official_publication_allowed"] is False
+              if row["entry_decision"] == "eligible":
+                  assert row["price_eligible"] and row["evaluation"]["rank"] in ("S", "A", "B")
           print("[PAPER LEDGER VALIDATED WITHOUT PUSH]", trial["base_date"], trial["unique_stock_count"])
           PYTEST
 
