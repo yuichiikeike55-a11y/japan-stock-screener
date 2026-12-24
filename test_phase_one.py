@@ -126,6 +126,15 @@ class Simulation(unittest.TestCase):
                 self.assertEqual(rank_stats["review_count"],stats["review_count"])
                 self.assertTrue(all(x["comparison"]["target1"]["ordering"]["win_pct"]=="insufficient_sample"
                                     for x in rank_stats["groups"]))
+                comp=p.read(p.BOOK/"component_performance_latest.json")
+                self.assertFalse(comp["official_publication_allowed"])
+                self.assertEqual(comp["review_count"],stats["review_count"])
+                self.assertEqual(comp["group_count"],54)
+                self.assertEqual(len(comp["reports"]),6)
+                for shard in comp["reports"]:
+                    content=p.read(Path(shard["path"]))
+                    self.assertEqual(content["as_of"],comp["as_of"])
+                    self.assertEqual(len(content["groups"]),9)
             finally:
                 os.chdir(cwd)
 
@@ -422,3 +431,145 @@ class RankReview(unittest.TestCase):
         self.assertEqual(self.selected(report,n=3)["bands"]["S"]["orders"],0)
         self.save("2026-12-24",[],3,"2026-12-24")
         with self.assertRaises(ValueError): p.rank_performance("2026-12-24")
+
+
+class ComponentReview(unittest.TestCase):
+    def setUp(self):
+        self.cwd=Path.cwd();self.tmp=TemporaryDirectory();os.chdir(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup);self.addCleanup(os.chdir,self.cwd)
+
+    @staticmethod
+    def row(code="1234", model="v6", credit=3, sector=15, watch=False, event=None,
+            strategy="25MA_pullback",selected=True):
+        weights=p.component_weights(model,strategy)
+        parts={"chart":24,"sector":sector,"market":8,"order_fit":30,
+                "credit" if model=="v6" else "volume_supply":credit}
+        if model=="v6":
+            # Construct leaves from actual strategy-specific maximums.
+            ch=p.V6_CHART_WEIGHTS[strategy]
+            leaf=dict(trend=ch["trend"]*.8,pattern=ch["pattern"]*.8,momentum=ch["momentum"]*.8,
+                      volume_liquidity=ch["volume_liquidity"]*.8)
+            vol=dict(screen_volume_ratio=weights["chart_volume_growth"]*.8,liquidity_turnover=1.6)
+        else:
+            t,a,b=p.V5_CHART_WEIGHTS[strategy];ch=dict(trend=t,pattern=a,momentum=b)
+            leaf=dict(trend=t*.8,pattern=a*.8,momentum=b*.8,volume_liquidity=None);vol=None
+        raw=sum(v for v in parts.values() if v is not None)
+        watch=watch or credit is None
+        score=None if watch else raw
+        rank=None if watch else next(l for c,l in zip((90,80,70,60,50,0),"SABCDE") if score>=c)
+        r=RankReview.row(code,rank,model,strategy,selected,event)
+        r.update(components=parts,max_score=sum(weights[k] for k,v in parts.items() if v is not None),
+                 score=score,chart_score=24,chart_weights=ch,chart_subscores=leaf,volume_breakdown=vol,
+                 missing_components=[k for k,v in parts.items() if v is None],reference=True,
+                 eligible=not watch,decision="watch" if watch else "eligible")
+        r["outcomes"]={t:copy.deepcopy(event or {"state":"missing"}) for t in p.STRATEGY_TARGETS}
+        return r
+
+    @staticmethod
+    def group(out,model="v6",scope="independent_eligible",strategy="25MA_pullback",n=1):
+        return next(g for g in out["groups"] if (g["model"],g["scope"],g["strategy"],g["sessions"])==(model,scope,strategy,n))
+
+    def test_valid_leaf_scores_and_model_separation(self):
+        for model in p.STRATEGY_MODELS:
+            for strategy in p.SCREEN_RULES:
+                r=self.row(model=model,strategy=strategy)
+                values,errors=p.component_values(r)
+                self.assertEqual(errors,[])
+                self.assertAlmostEqual(sum(v for k,v in values.items() if k.startswith("chart_")),24)
+                if model=="v6":
+                    self.assertIn("credit",values);self.assertNotIn("volume_supply",values)
+                    self.assertIn("chart_volume_growth",values);self.assertIn("chart_turnover",values)
+                else:
+                    self.assertNotIn("credit",values);self.assertIn("volume_supply",values)
+                    self.assertNotIn("chart_volume_growth",values)
+
+    def test_real_scoring_fixture_matches_frozen_component_contract(self):
+        from test_order_optimizer import V6VolumeCredit
+        from order_optimizer import evaluate_v5_strategies,evaluate_v6_strategies,authorized_credit_scores
+        row,window,atr=V6VolumeCredit.fixture()
+        old=evaluate_v5_strategies(row,atr,window,15)
+        credit,dates,now=V6VolumeCredit.credit_fixture()
+        verified,_=authorized_credit_scores(credit,"2026-12-23",dates,now)
+        new=evaluate_v6_strategies(row,atr,window,old,verified["1234"])
+        frozen=dict(base_date="2026-12-23",v3_rows=[dict(code="1234",source="original",close=100,
+                   v5_result=old,v6_result=new)])
+        reviews=p.strategy_review(frozen,{},["2026-12-24"])
+        self.assertEqual(len(reviews),8)
+        for r in reviews:
+            values,errors=p.component_values(r)
+            self.assertEqual(errors,[],(r["model"],r["strategy"]))
+            self.assertAlmostEqual(sum(v for k,v in values.items() if k.startswith("chart_")),values["chart"])
+
+    def test_missing_credit_not_zero_watch_not_buy(self):
+        zero=self.row(code="1234",credit=0)
+        missing=self.row(code="2345",credit=None)
+        RankReview.save("2026-12-24",[zero,missing])
+        out=p.component_performance("2026-12-24")
+        a=self.group(out);b=self.group(out,scope="independent_watch_reference")
+        self.assertEqual(a["items"]["credit"]["bands"]["low"]["n"],1)
+        self.assertEqual(a["items"]["credit"]["missing"],0)
+        self.assertEqual(b["items"]["credit"]["missing"],1)
+        self.assertEqual(b["items"]["credit"]["bands"]["low"]["n"],0)
+        self.assertEqual(b["items"]["sector"]["known"],1)
+        self.assertEqual(self.group(out,scope="selected_eligible",strategy=None)["orders"],1)
+
+    def test_fixed_bands_exact_boundaries(self):
+        self.assertEqual([p.component_band(x,20) for x in (0,9.999,10,14.999,15,20)],
+                         ["low","low","middle","middle","high","high"])
+
+    def test_missing_or_corrupt_breakdowns_fail_closed(self):
+        r=self.row();r["components"]["credit"]=6
+        vals,err=p.component_values(r)
+        self.assertTrue(all(v is None for v in vals.values()));self.assertEqual(err,["invalid_root_components"])
+        r=self.row();r["volume_breakdown"]["screen_volume_ratio"]=999
+        vals,err=p.component_values(r)
+        self.assertEqual(err,["invalid_chart_breakdown"])
+        self.assertEqual(vals["credit"],3);self.assertIsNone(vals["chart_volume_growth"])
+        r=self.row();r["max_score"]=95
+        self.assertEqual(p.component_values(r)[1],["invalid_root_components"])
+
+    def test_outcome_denominator_and_unknown_excluded(self):
+        events=[p.outcome(ORDER,[[100,112,96,110,1]],"target1"),{"state":"unfilled"},
+                {"state":"ambiguous","entry":100},{"state":"missing"}]
+        RankReview.save("2026-12-24",[self.row(str(i).zfill(4),event=e) for i,e in enumerate(events)])
+        band=self.group(p.component_performance("2026-12-24"))["items"]["credit"]["bands"]["middle"]["target1"]
+        self.assertEqual((band["orders"],band["resolved"],band["win_pct"],band["expectancy_pct"]),(4,1,100,10))
+        self.assertEqual((band["opportunity_assessed"],band["opportunity_unknown"],band["opportunity_expectancy_pct"]),(2,2,5))
+        self.assertFalse(band["comparison_ready"])
+
+    def test_correlation_gates_and_no_parent_child(self):
+        self.assertEqual(p.component_association([("2026-12-24",i,i) for i in range(30)])["status"],"insufficient_sample")
+        pairs=[(f"d{i//6}",i,2*i) for i in range(30)]
+        self.assertEqual(p.component_association(pairs)["r"],1)
+        self.assertEqual(p.component_association([(d,x,1) for d,x,_ in pairs])["status"],"constant_input")
+        r=self.row();values,_=p.component_values(r)
+        overlap=p.component_overlap([("2026-12-24",r,values)],p.component_weights("v6","25MA_pullback"))
+        self.assertFalse(any("chart" in (x["a"],x["b"]) and any(k.startswith("chart_") for k in (x["a"],x["b"])) for x in overlap))
+        self.assertTrue(any(set((x["a"],x["b"]))=={"chart_volume_growth","chart_turnover"} for x in overlap))
+
+    def test_score_performance_and_overlap_on_adequate_sample(self):
+        win=p.outcome(ORDER,[[100,112,96,110,1]],"target1")
+        loss=p.outcome(ORDER,[[100,101,94,95,1]],"target1")
+        for day in ("2026-12-18","2026-12-21","2026-12-22","2026-12-23","2026-12-24"):
+            rows=[self.row(f"{i:04d}",credit=0,sector=10,event=loss) for i in range(6)]
+            rows.extend(self.row(f"{i+6:04d}",credit=5,sector=25,event=win) for i in range(6))
+            RankReview.save(day,rows)
+        out=self.group(p.component_performance("2026-12-24"))
+        c=out["items"]["credit"]
+        self.assertEqual(c["high_minus_low"]["target1"]["win_pct"],100)
+        self.assertEqual(c["high_minus_low"]["target1"]["expectancy_pct"],15)
+        self.assertEqual(c["association"]["target1"]["resolved_return"]["r"],1)
+        pair=next(x for x in out["score_overlap"] if {x["a"],x["b"]}=={"credit","sector"})
+        self.assertEqual((pair["r"],pair["n"],pair["sessions"]),(1,60,5))
+
+    def test_sparse_shards_and_future_exclusion(self):
+        RankReview.save("2026-12-24",[self.row()],3,"2026-12-28")
+        p.write_component_performance("2026-12-24",datetime.fromisoformat("2026-12-24T18:30:00+09:00"))
+        idx=p.read(p.BOOK/"component_performance_latest.json")
+        self.assertEqual((idx["review_count"],idx["future_reviews_excluded"],idx["group_count"]),(0,1,54))
+        self.assertEqual(len(idx["reports"]),6)
+        for i in idx["reports"]:
+            file=Path(i["path"]);data=p.read(file)
+            self.assertLess(file.stat().st_size,1_000_000)
+            self.assertEqual(len(data["groups"]),9)
+            self.assertEqual(data["as_of"],idx["as_of"])
