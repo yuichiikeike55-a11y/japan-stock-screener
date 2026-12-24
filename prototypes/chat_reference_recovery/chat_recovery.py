@@ -123,7 +123,7 @@ def credit_reference(rows, base_date, sessions):
         buychange=(b-pb)/pb if pb else None
         buypts=(2 if buychange<=-.1 else 1 if buychange<.1 else 0) if buychange is not None else (1 if b==0 else 0)
         rapid=s>0 if ps==0 else (s-ps)/ps>=.2
-        out[c]=dict(score=level+buypts+(0 if rapid else 1),status="reference_only",
+        out[c]=dict(score=level+buypts+(0 if rapid else 1),status="reference_only",base_date=base_date,
                     current_date=r["current_date"],previous_date=r["previous_date"])
     return out
 
