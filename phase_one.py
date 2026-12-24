@@ -1,6 +1,6 @@
 """Private paper ledger. No broker access. Independent of production score assignment."""
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
 import json
@@ -525,6 +525,134 @@ def strategy_performance():
     return dict(review_count=review_count,groups=report)
 
 
+
+RANK_REVIEW_MODEL = "frozen_rank_performance_v1"
+RANK_BANDS = ("S","A","B","C","D","E","unranked")
+RANK_MIN_RESOLVED_SESSIONS = 5
+
+
+def rank_review_band(row):
+    """A complete rank must agree with the frozen decision. Missing is
+    unranked, never E, and cannot become a hypothetical buy."""
+    rank=row["rank"]; score=row["score"]; eligible=row["eligible"]
+    if (not isinstance(eligible,bool) or not isinstance(row["selected"],bool)
+        or not isinstance(row["reference"],bool)):
+        raise ValueError("invalid frozen decision flags")
+    if rank is None:
+        if score is not None or eligible or row["decision"]=="eligible":
+            raise ValueError("unranked candidate cannot be a buy")
+        return "unranked"
+    if (rank not in RANK_BANDS[:-1] or not isinstance(score,(int,float))
+        or isinstance(score,bool) or not math.isfinite(score) or not 0<=score<=100
+        or row["max_score"]!=100 or row["missing_components"]):
+        raise ValueError("invalid full rank")
+    expected=next(label for lower,label in zip((90,80,70,60,50,0),"SABCDE") if score>=lower)
+    if (rank!=expected or eligible!=(rank in ("S","A","B"))
+        or eligible!=(row["decision"]=="eligible") or (eligible and not row["reference"])):
+        raise ValueError("frozen rank and order decision disagree")
+    return rank
+
+
+def rank_target_stats(records,target):
+    """Only eligible frozen orders; denominator for return/opportunity
+    contains resolved fills and confirmed no-fill/cancel, not ambiguity."""
+    orders=[(day,r) for day,r in records if r["eligible"]]
+    stats=strategy_stats([r for _,r in orders],target)
+    resolved_days=set()
+    opportunities=[]
+    for day,r in orders:
+        e=r.get("outcomes",{}).get(target,{"state":"missing"})
+        if e["state"] in ("stop","target","mark") and "return_pct" in e:
+            opportunities.append(e["return_pct"]);resolved_days.add(day)
+        elif e["state"] in ("unfilled","gap_below_stop"):
+            opportunities.append(0)
+    stats.update(resolved_sessions=len(resolved_days),
+        opportunity_assessed=len(opportunities),
+        opportunity_unknown=len(orders)-len(opportunities),
+        opportunity_expectancy_pct=round(statistics.mean(opportunities),4) if opportunities else None,
+        rank_comparison_ready=(stats["resolved"]>=MIN_RESOLVED_SAMPLE
+                              and len(resolved_days)>=RANK_MIN_RESOLVED_SESSIONS))
+    return stats
+
+
+def rank_order_check(bands,target):
+    """Descriptive adjacent comparison only. Never auto-adjust weights
+    or claim statistical significance; no comparisons with missing ranks."""
+    comparisons=[]
+    for high,low in (("S","A"),("A","B")):
+        a=bands[high][target];b=bands[low][target]
+        ready=a["rank_comparison_ready"] and b["rank_comparison_ready"]
+        values={}
+        for metric in ("win_pct","expectancy_pct","opportunity_expectancy_pct"):
+            if not ready or a[metric] is None or b[metric] is None:
+                values[metric]=dict(difference=None,status="insufficient_sample")
+            else:
+                delta=round(a[metric]-b[metric],4)
+                values[metric]=dict(difference=delta,
+                    status="higher" if delta>0 else "equal" if delta==0 else "inverted")
+        comparisons.append(dict(higher_rank=high,lower_rank=low,metrics=values))
+    ordering={}
+    for metric in ("win_pct","expectancy_pct","opportunity_expectancy_pct"):
+        states=[x["metrics"][metric]["status"] for x in comparisons]
+        ordering[metric]=("insufficient_sample" if "insufficient_sample" in states else
+                          "inversion_observed" if "inverted" in states else
+                          "nonincreasing_by_rank" if "equal" in states else "strictly_ordered")
+    return dict(adjacent=comparisons,ordering=ordering)
+
+
+def rank_performance(as_of):
+    """Consume existing immutable pre-open strategy reviews, never re-rank.
+    Aggregate separately by model, horizon, selected stock or independent
+    strategy; no pooling of duplicated alternatives across strategies."""
+    groups=defaultdict(list)
+    files=0;future_files=0
+    for path in sorted((BOOK/"strategy_reviews").glob("*.json")):
+        doc=read(path);day=doc["strategy_day"];n=doc["sessions"];end=doc["end_date"]
+        if (doc.get("model")!=STRATEGY_REVIEW_MODEL or n not in HORIZONS
+            or path.stem!=f"{day}-{n}" or not day<=end
+            or date.fromisoformat(day).isoformat()!=day or date.fromisoformat(end).isoformat()!=end
+            or (n==1 and end!=day) or (n>1 and end<=day)):
+            raise ValueError("invalid strategy review identity")
+        if end>as_of:
+            future_files+=1;continue
+        files+=1
+        seen=set();selected=set()
+        for r in doc["rows"]:
+            code,model,strategy=strategy_key(r)
+            key=(code,model,strategy)
+            if key in seen or model not in STRATEGY_MODELS or strategy not in SCREEN_RULES:
+                raise ValueError("invalid or duplicate strategy review row")
+            seen.add(key)
+            band=rank_review_band(r)
+            groups[(model,n,"independent_strategy",strategy,band)].append((day,r))
+            if r["selected"]:
+                k=(code,model)
+                if k in selected:
+                    raise ValueError("duplicate selected stock review")
+                selected.add(k)
+                groups[(model,n,"selected_stock",None,band)].append((day,r))
+    result=[]
+    for model in STRATEGY_MODELS:
+        for n in HORIZONS:
+            for scope,strategy in [("selected_stock",None)]+[("independent_strategy",s) for s in SCREEN_RULES]:
+                bands={}
+                for band in RANK_BANDS:
+                    records=groups[(model,n,scope,strategy,band)]
+                    bands[band]=dict(candidates=len(records),observed_sessions=len({day for day,_ in records}),
+                        orders=sum(r["eligible"] for _,r in records),
+                        rank_status="entry_eligible" if band in ("S","A","B") else
+                            "unrated_not_buy" if band=="unranked" else "skip_not_buy",
+                        **{t:rank_target_stats(records,t) for t in STRATEGY_TARGETS})
+                result.append(dict(model=model,sessions=n,scope=scope,strategy=strategy,bands=bands,
+                    comparison={t:rank_order_check(bands,t) for t in STRATEGY_TARGETS}))
+    return dict(review_count=files,future_reviews_excluded=future_files,groups=result,
+        min_resolved_per_rank=MIN_RESOLVED_SAMPLE,min_resolved_sessions_per_rank=RANK_MIN_RESOLVED_SESSIONS,
+        sample_policy="descriptive_only_not_statistical_proof",
+        scope_note="selected_stock_one_per_code_day_model; independent_strategies_overlap_do_not_sum",
+        return_policy="filled_resolved_expectancy; opportunity_includes_confirmed_unfilled_or_cancel_as_zero; unknown_excluded",
+        nonentry_policy="CDE_and_unranked_counts_only_no_fabricated_trade_outcomes")
+
+
 def outcome(plan, series, target):
     """One-day limit, first touch by horizon. No inference about intraday ordering."""
     b, s, t = plan["buy"], plan["stop"], plan[target]
@@ -855,6 +983,10 @@ def execute(day, now, mode, verified):
         exit_policy="first_stop_or_target_else_horizon_close_ambiguous_excluded",
         costs="gross_before_fees_taxes_slippage",scope_note="cohorts_overlap_do_not_sum; reference_not_buy",
         **strategy_performance()))
+    write(BOOK/"rank_performance_latest.json",dict(as_of=day,generated_at=now.isoformat(),
+        model=RANK_REVIEW_MODEL,official_publication_allowed=False,evaluation_status="paper_trial",
+        horizons=list(HORIZONS),targets=list(STRATEGY_TARGETS),
+        costs="gross_before_fees_taxes_slippage",**rank_performance(day)))
     print("Phase one:",day,"ETF official",current,"trial",len(rows),"snapshot",planned.exists())
 
 
