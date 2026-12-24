@@ -120,6 +120,12 @@ class Simulation(unittest.TestCase):
                 self.assertEqual(len(list((p.BOOK/"strategy_reviews").glob("2026-12-21-*.json"))),3)
                 self.assertFalse(stats["official_publication_allowed"])
                 self.assertTrue(all(x["cohorts"]["selected_eligible"]["target1"]["win_pct"] is None for x in stats["groups"]))
+                rank_stats=p.read(p.BOOK/"rank_performance_latest.json")
+                self.assertFalse(rank_stats["official_publication_allowed"])
+                self.assertEqual(len(rank_stats["groups"]),30)
+                self.assertEqual(rank_stats["review_count"],stats["review_count"])
+                self.assertTrue(all(x["comparison"]["target1"]["ordering"]["win_pct"]=="insufficient_sample"
+                                    for x in rank_stats["groups"]))
             finally:
                 os.chdir(cwd)
 
@@ -295,3 +301,124 @@ class StrategyReview(unittest.TestCase):
                 self.assertIsNone(lookup[("v6","volume_initial_catch",5)]["cohorts"]["reference_confirmed"]["target2"]["win_pct"])
             finally:
                 os.chdir(cwd)
+
+
+class RankReview(unittest.TestCase):
+    @staticmethod
+    def row(code,rank="B",model="v5",strategy="25MA_pullback",selected=True,event=None):
+        score={"S":95,"A":85,"B":75,"C":65,"D":55,"E":45,None:None}[rank]
+        eligible=rank in ("S","A","B")
+        r=dict(code=code,model=model,strategy=strategy,selected=selected,reference=eligible or rank is None,
+            rank=rank,score=score,max_score=95 if rank is None else 100,
+            missing_components=["credit"] if rank is None else [],eligible=eligible,
+            decision="eligible" if eligible else "watch" if rank is None else "skip")
+        if eligible:
+            r["planned_rr"]={"target1":2,"target2":5}
+            r["outcomes"]={t:copy.deepcopy(event or {"state":"missing"}) for t in p.STRATEGY_TARGETS}
+        return r
+
+    @staticmethod
+    def save(day,rows,n=1,end=None):
+        p.write(p.BOOK/"strategy_reviews"/f"{day}-{n}.json",
+            dict(model=p.STRATEGY_REVIEW_MODEL,strategy_day=day,end_date=end or day,sessions=n,rows=rows))
+
+    @staticmethod
+    def selected(report,model="v5",n=1):
+        return next(x for x in report["groups"] if x["scope"]=="selected_stock" and x["model"]==model and x["sessions"]==n)
+
+    def setUp(self):
+        self.cwd=Path.cwd();self.tmp=TemporaryDirectory();os.chdir(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup);self.addCleanup(os.chdir,self.cwd)
+
+    def test_empty_bands_and_comparison(self):
+        report=p.rank_performance("2026-12-24")
+        self.assertEqual(len(report["groups"]),30)
+        self.assertEqual(report["review_count"],0)
+        item=self.selected(report)
+        self.assertEqual(set(item["bands"]),set(p.RANK_BANDS))
+        self.assertIsNone(item["bands"]["S"]["target1"]["win_pct"])
+        self.assertEqual(item["comparison"]["target1"]["ordering"]["win_pct"],"insufficient_sample")
+
+    def test_rank_counts_and_no_hypothetical_lower_grade_orders(self):
+        rows=[self.row(str(i).zfill(4),rank) for i,rank in enumerate(("S","A","B","C","D","E",None))]
+        # A watch-only reference might have a paper outcome, never count as a buy.
+        rows[-1]["outcomes"]={"target1":{"state":"target","entry":100,"return_pct":10}}
+        self.save("2026-12-24",rows)
+        item=self.selected(p.rank_performance("2026-12-24"))
+        for rank in p.RANK_BANDS:
+            band=item["bands"][rank];self.assertEqual(band["candidates"],1)
+            self.assertEqual(band["orders"],int(rank in ("S","A","B")))
+        self.assertEqual(item["bands"]["unranked"]["target1"]["resolved"],0)
+        self.assertIsNone(item["bands"]["C"]["target1"]["expectancy_pct"])
+
+    def test_strategy_model_and_horizon_not_pooled(self):
+        first=self.row("1234","A",event=p.outcome(ORDER,[[100,112,96,110,1]],"target1"))
+        second=self.row("1234","B",strategy="reacceleration_pullback",selected=False,
+                        event=p.outcome(ORDER,[[100,101,94,95,1]],"target1"))
+        third=self.row("1234",None,model="v6")
+        self.save("2026-12-24",[first,second,third])
+        self.save("2026-12-24",[first],n=3,end="2026-12-28")
+        report=p.rank_performance("2026-12-28")
+        sel=self.selected(report)
+        self.assertEqual(sel["bands"]["A"]["target1"]["win_pct"],100)
+        self.assertEqual(sel["bands"]["B"]["orders"],0)
+        ind=next(x for x in report["groups"] if x["model"]=="v5" and x["sessions"]==1 and x["strategy"]=="reacceleration_pullback")
+        self.assertEqual(ind["bands"]["B"]["target1"]["win_pct"],0)
+        self.assertEqual(self.selected(report,"v6")["bands"]["unranked"]["candidates"],1)
+        self.assertEqual(self.selected(report,n=3)["bands"]["A"]["orders"],1)
+
+    def test_expected_return_per_order_and_missing(self):
+        events=[p.outcome(ORDER,[[100,112,96,110,1]],"target1"),
+                p.outcome(ORDER,[[100,101,94,95,1]],"target1"),
+                {"state":"unfilled"},{"state":"gap_below_stop"},{"state":"missing"},
+                {"state":"ambiguous","entry":100}]
+        self.save("2026-12-24",[self.row(f"{i:04d}","B",event=e) for i,e in enumerate(events)])
+        a=self.selected(p.rank_performance("2026-12-24"))["bands"]["B"]["target1"]
+        self.assertEqual((a["resolved"],a["win_pct"],a["expectancy_pct"],a["opportunity_expectancy_pct"]),(2,50,2.5,1.25))
+        self.assertEqual((a["opportunity_assessed"],a["opportunity_unknown"],a["resolved_sessions"]),(4,2,1))
+        self.assertFalse(a["rank_comparison_ready"])
+
+    def test_30_trades_one_day_not_enough(self):
+        evt=p.outcome(ORDER,[[100,112,96,110,1]],"target1")
+        self.save("2026-12-24",[self.row(f"{i:04d}","S",event=evt) for i in range(30)])
+        a=self.selected(p.rank_performance("2026-12-24"))["bands"]["S"]["target1"]
+        self.assertEqual(a["resolved"],30)
+        self.assertEqual(a["resolved_sessions"],1)
+        self.assertFalse(a["rank_comparison_ready"])
+
+    def test_adjacent_ordering_and_inversion(self):
+        win=p.outcome(ORDER,[[100,112,96,110,1]],"target1")
+        lose=p.outcome(ORDER,[[100,101,94,95,1]],"target1")
+        for day in ("2026-12-18","2026-12-21","2026-12-22","2026-12-23","2026-12-24"):
+            rows=[]
+            for rank_i,(rank,wins) in enumerate([("S",4),("A",6),("B",2)]):
+                rows.extend(self.row(f"{rank_i}{i:03d}",rank,event=win if i<wins else lose) for i in range(6))
+            self.save(day,rows)
+        out=self.selected(p.rank_performance("2026-12-24"))
+        comp=out["comparison"]["target1"]
+        self.assertEqual(comp["ordering"]["win_pct"],"inversion_observed")
+        self.assertEqual(comp["ordering"]["expectancy_pct"],"inversion_observed")
+        self.assertEqual(comp["adjacent"][0]["metrics"]["win_pct"]["status"],"inverted")
+        self.assertEqual(comp["adjacent"][1]["metrics"]["win_pct"]["status"],"higher")
+
+    def test_rank_inconsistency_rejected(self):
+        for changes in ({"rank":"S"},{"eligible":False},{"max_score":95},{"missing_components":["credit"]},
+                        {"reference":False},{"decision":"watch"}):
+            r=self.row("1234","B");r.update(changes)
+            self.save("2026-12-24",[r])
+            with self.assertRaises(ValueError): p.rank_performance("2026-12-24")
+
+    def test_duplicate_selected_or_identical_rows_rejected(self):
+        row=self.row("1234")
+        for other in (row,self.row("1234",strategy="reacceleration_pullback")):
+            self.save("2026-12-24",[row,other])
+            with self.assertRaises(ValueError): p.rank_performance("2026-12-24")
+
+    def test_future_or_wrong_review_identity_rejected(self):
+        self.save("2026-12-24",[self.row("1234","S")],3,"2026-12-28")
+        report=p.rank_performance("2026-12-24")
+        self.assertEqual(report["review_count"],0)
+        self.assertEqual(report["future_reviews_excluded"],1)
+        self.assertEqual(self.selected(report,n=3)["bands"]["S"]["orders"],0)
+        self.save("2026-12-24",[],3,"2026-12-24")
+        with self.assertRaises(ValueError): p.rank_performance("2026-12-24")
