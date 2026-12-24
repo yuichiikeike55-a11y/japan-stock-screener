@@ -91,6 +91,14 @@ class Simulation(unittest.TestCase):
                 self.assertEqual(v3["entry_eligible"],0)
                 self.assertTrue(p.read(p.BOOK/"optimizer_v3_summary.json")["comparison"])
                 self.assertEqual(len(list((p.BOOK/"v3_reviews").glob("2026-12-21-*.json"))),3)
+                v4=p.read(p.BOOK/"optimizer_v4_latest.json")
+                self.assertEqual(v4["weights"],{"chart":30,"sector":25,"market":10,"volume_supply":5,"order_fit":30})
+                self.assertEqual(v4["unique_stock_count"],1)
+                self.assertEqual(v4["complete_evaluations"],0)
+                self.assertFalse(v4["official_publication_allowed"])
+                self.assertTrue(p.read(p.BOOK/"optimizer_v4_summary.json")["comparison"])
+                self.assertIn("v4_evaluation",p.read(saved)["v3_rows"][0])
+                self.assertNotIn("v4_evaluation",v3["results"][0])
             finally:
                 os.chdir(cwd)
 
