@@ -49,3 +49,20 @@ result = replay_reference(snapshot, sector, credit, market_points,
 実データはソース管理対象外。補助スクリプト単独では公式公開条件を解除できない。
 正式データへの復旧には、長期保管・機械利用・二次利用許可の確認、全18セクター本番データ検証、
 最新の正式公開フローの回帰テストが必要。
+
+## 日々の自動切り替え（ChatGPTからの要求時）
+
+1. 非公開データrepoの直近コミット（mainおよび recent commits）から workflow_dispatch / schedule の成功 run を確認する。
+2. private-screening.yml を実行時の head SHA で読み、uses と source_ref が同一40桁SHAであることを確認。
+   同じrunの成功job、verified-paper-evaluation成果物、未期限切れ、SHA256を照合。
+   同日最新の optimizer_v6_latest.json を選ぶ。別日・将来生成・旧モデル・未検証データは不採用。
+3. daily_recovery.verified_artifact と recovery_plan で不足箇所のみ取得する。
+   セクター不足なら相対順位のため18 ETF、信用不足なら不足銘柄だけ、地合い不足なら6外部指標。
+4. 取得できた補助入力のみdaily_recovery.apply_recoveryに渡す。
+   既存得点を上書きしない。残った欠損はnull・評価済み配点を表示し、合計100点・ランクは未確定。
+   取得に失敗した銘柄だけ部分評価に留め、他銘柄の確認済み評価は残す。
+5. 参考スコアと凍結済み価格は別物。試験モデルの参考値からS/A/Bや実注文許可を作らない。
+   元のskip、キャップ、未確認トレンド、ATR/RR不適合は解除しない。
+
+追加コードはネット接続やActionsの常時実行ではなく、ChatGPT呼び出し時のルーティング・整合性検証。
+実行履歴・成果物やソースへアクセスできなければ、最新の正式/暫定取得済みデータだけを表示して停止する。
