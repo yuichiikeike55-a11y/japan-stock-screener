@@ -9,6 +9,7 @@ import math
 import os
 import statistics
 
+from market_internal import evidence_from_ranking
 from order_optimizer import (MODEL as OPTIMIZER_MODEL, V3_MODEL, confirmed_pivots,
                              plan_v2, score_v2, plan_v3, score_v3, V4_MODEL, V4_WEIGHTS, score_v4, V5_MODEL, SCREEN_RULES,
                              V5_CHART_WEIGHTS, V5_RSI_IDEAL, evaluate_v5_strategies,
@@ -1100,6 +1101,7 @@ def execute(day, now, mode, verified):
         volume_thresholds=V6_VOLUME_THRESHOLDS,credit_source_status=credit_status,
         official_publication_allowed=False,evaluation_status="paper_trial",source_ref=os.getenv("SOURCE_REF"),
         source_ranking_status=ranking["publication_status"],market_adjustment="not_applied",
+        market_internal_evidence=evidence_from_ranking(ranking,day,now.isoformat()),
         expanded_coverage=coverage,unique_stock_count=len(v6_rows),
         credit_evaluated_count=sum(r["evaluation"]["components"].get("credit") is not None for r in v6_rows),
         complete_evaluations=sum(r["evaluation"]["score"] is not None for r in v6_rows),
