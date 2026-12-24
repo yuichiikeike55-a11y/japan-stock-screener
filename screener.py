@@ -15,28 +15,13 @@ from bs4 import BeautifulSoup
 
 from market_data_runner import external_missing, validate_external_market
 from trend_contract import SECTOR_FIELDS, build_summary, trend_table, verify_sector_snapshot
+from order_optimizer import screen_frame
 
 JST = ZoneInfo("Asia/Tokyo")
 
 # ============================================================
 # 設定
 # ============================================================
-
-PRICE_MIN = 1000
-PRICE_MAX = 4000
-
-HIGH52_GAP_MIN = -8.0
-HIGH52_GAP_MAX = -3.0
-
-AVG_TURNOVER_5D_MIN = 1_000_000_000
-
-VOLUME_RATIO_MIN = 1.2
-VOLUME_RATIO_MAX = 2.0
-
-MA5_GAP_MIN = 0.0
-
-MA25_GAP_MIN = -2.0
-MA25_GAP_MAX = 3.0
 
 LOOKBACK_DAYS = 600
 BATCH_SIZE = 50
@@ -1025,212 +1010,21 @@ def calculate_metrics(
 # ============================================================
 
 def apply_screen(metrics, limit=10):
-    if metrics.empty:
-        return metrics.copy()
-
-    mask = (
-        metrics["close"].between(
-            PRICE_MIN,
-            PRICE_MAX,
-            inclusive="both"
-        )
-        &
-        metrics["high52_gap_pct"].between(
-            HIGH52_GAP_MIN,
-            HIGH52_GAP_MAX,
-            inclusive="both"
-        )
-        &
-        (
-            metrics["avg_turnover_5d"]
-            >= AVG_TURNOVER_5D_MIN
-        )
-        &
-        metrics["volume_ratio_20d"].between(
-            VOLUME_RATIO_MIN,
-            VOLUME_RATIO_MAX,
-            inclusive="both"
-        )
-        &
-        (
-            metrics["ma5_gap_pct"]
-            >= MA5_GAP_MIN
-        )
-        &
-        metrics["ma25_gap_pct"].between(
-            MA25_GAP_MIN,
-            MA25_GAP_MAX,
-            inclusive="both"
-        )
-    )
-
-    result = metrics[mask].copy()
-
-    result = result.sort_values(
-        "avg_turnover_5d",
-        ascending=False
-    )
-
-    return result if limit is None else result.head(limit)
+    return screen_frame(metrics,"25MA_pullback",limit)
 
 
 def apply_reacceleration_screen(metrics):
-    if metrics.empty:
-        return metrics.copy()
+    return screen_frame(metrics,"reacceleration_pullback")
 
-    mask = (
-        metrics["close"].between(
-            700,
-            4000,
-            inclusive="both"
-        )
-        &
-        metrics["high52_gap_pct"].between(
-            -10,
-            -3,
-            inclusive="both"
-        )
-        &
-        (
-            metrics["avg_turnover_5d"]
-            >= 1_500_000_000
-        )
-        &
-        metrics["volume_ratio_prev"].between(
-            1.2,
-            2.5,
-            inclusive="both"
-        )
-        &
-        metrics["ma25_gap_pct"].between(
-            -3,
-            5,
-            inclusive="both"
-        )
-        &
-        metrics["rsi14"].between(
-            45,
-            60,
-            inclusive="both"
-        )
-        &
-        (
-            metrics["volume"]
-            >= 1_500_000
-        )
-    )
 
-    result = metrics[mask].copy()
-
-    result = result.sort_values(
-        "avg_turnover_5d",
-        ascending=False
-    )
-
-    return result
 def apply_initial_breakout_screen(metrics):
-    if metrics.empty:
-        return metrics.copy()
+    return screen_frame(metrics,"initial_breakout_pullback")
 
-    mask = (
-        metrics["close"].between(
-            1000,
-            5000,
-            inclusive="both"
-        )
-        &
-        metrics["high52_gap_pct"].between(
-            -6,
-            1,
-            inclusive="both"
-        )
-        &
-        (
-            metrics["avg_turnover_5d"]
-            >= 1_500_000_000
-        )
-        &
-        metrics["volume_ratio_prev"].between(
-            1.3,
-            2.5,
-            inclusive="both"
-        )
-        &
-        metrics["ma25_gap_pct"].between(
-            0,
-            8,
-            inclusive="both"
-        )
-        &
-        metrics["rsi14"].between(
-            50,
-            65,
-            inclusive="both"
-        )
-    )
-
-    result = metrics[mask].copy()
-
-    result = result.sort_values(
-        "avg_turnover_5d",
-        ascending=False
-    )
-
-    return result
 
 def apply_volume_initial_screen(metrics):
-    if metrics.empty:
-        return metrics.copy()
+    return screen_frame(metrics,"volume_initial_catch")
 
-    mask = (
-        metrics["close"].between(
-            700,
-            4000,
-            inclusive="both"
-        )
-        &
-        metrics["high52_gap_pct"].between(
-            -5,
-            2,
-            inclusive="both"
-        )
-        &
-        (
-            metrics["avg_turnover_5d"]
-            >= 1_500_000_000
-        )
-        &
-        (
-            metrics["volume_ratio_prev"]
-            >= 0.8
-        )
-        &
-        metrics["ma25_gap_pct"].between(
-            0,
-            3,
-            inclusive="both"
-        )
-        &
-        metrics["rsi14"].between(
-            45,
-            55,
-            inclusive="both"
-        )
-        &
-        (
-            metrics["volume"]
-            >= 1_500_000
-        )
-    )
 
-    result = metrics[mask].copy()
-
-    result = result.sort_values(
-        "avg_turnover_5d",
-        ascending=False
-    )
-
-    return result
 # ============================================================
 # 戦略別 S/A/B/C/D/E 評価
 # ============================================================
