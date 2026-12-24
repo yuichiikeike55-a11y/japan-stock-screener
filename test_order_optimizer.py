@@ -375,5 +375,93 @@ class V5Aligned(unittest.TestCase):
         self.assertIn("avg_turnover_5d",screen_match(r["metrics"],"25MA_pullback")["missing_fields"])
         self.assertFalse(screen_match(r["metrics"],"25MA_pullback")["matched"])
 
+
+class V6VolumeCredit(unittest.TestCase):
+    @staticmethod
+    def fixture():
+        r,w,a=V5Aligned.fixture()
+        m=r["metrics"]
+        m["volume_20d_ago"]=m["volume"]/m["volume_ratio_20d"]
+        m["avg_turnover_5d"]=sum(b[3]*b[4] for b in w[-5:])/5
+        return r,w,a
+
+    @staticmethod
+    def credit_fixture():
+        from datetime import datetime
+        dates=["2026-12-11","2026-12-14","2026-12-15","2026-12-16","2026-12-17",
+               "2026-12-18","2026-12-21","2026-12-22","2026-12-23","2026-12-24"]
+        now=datetime.fromisoformat("2026-12-24T07:00:00+09:00")
+        credit=dict(schema_version=1,authorized_private_use=True,source_kind="user_provided_authorized",
+                    rows=[dict(code="1234",frequency="weekly",current_date="2026-12-18",
+                               previous_date="2026-12-11",published_at="2026-12-22T16:30:00+09:00",
+                               previous_published_at="2026-12-15T16:30:00+09:00",
+                               buy_current=100,sell_current=200,buy_previous=200,sell_previous=200)])
+        return credit,dates,now
+
+    def test_screen_aligned_weights_and_missing_credit(self):
+        r,w,a=self.fixture()
+        old=evaluate_v5_strategies(r,a,w,15)
+        new=evaluate_v6_strategies(r,a,w,old)
+        self.assertEqual(new["matched_strategies"],old["matched_strategies"])
+        self.assertEqual(len(new["alternatives"]),4)
+        self.assertEqual(sum(V6_WEIGHTS.values()),100)
+        for alt in new["alternatives"]:
+            ev=alt["evaluation"];c=ev["chart_breakdown"]
+            self.assertIsNotNone(c,alt["strategy"])
+            self.assertEqual(sum(c["weights"].values()),30)
+            self.assertEqual(c["volume_breakdown"]["screen_volume_ratio"],V6_VOLUME_THRESHOLDS[alt["strategy"]]["max_points"])
+            self.assertLessEqual(c["score"],30)
+            self.assertNotIn("volume_supply",ev["components"])
+            self.assertEqual(ev["max_score"],95)
+            self.assertIsNone(ev["score"])
+            self.assertIsNone(ev["rank"])
+            self.assertEqual(ev["missing_components"],["credit"])
+            self.assertNotEqual(ev["entry_decision"],"eligible")
+
+    def test_no_reuse_of_old_volume_and_valid_credit(self):
+        r,w,a=self.fixture()
+        c,d,n=self.credit_fixture()
+        credit,status=authorized_credit_scores(c,"2026-12-23",d,n)
+        old=evaluate_v5_strategies(r,a,w,15)
+        out=evaluate_v6_strategies(r,a,w,old,credit["1234"])
+        self.assertEqual(out["evaluation"]["max_score"],100)
+        self.assertIsNotNone(out["evaluation"]["rank"])
+        for x in old["alternatives"]:
+            x["evaluation"]["components"]["volume_supply"]=0
+        self.assertEqual(out,evaluate_v6_strategies(r,a,w,old,credit["1234"]))
+
+    def test_credit_validation_and_no_raw_balances(self):
+        credit,dates,now=self.credit_fixture()
+        out,status=authorized_credit_scores(credit,"2026-12-23",dates,now)
+        self.assertEqual(status,"authorized_input_validated")
+        self.assertEqual(out["1234"]["score"],5)
+        self.assertFalse(set(credit["rows"][0])&set(out["1234"])-{"frequency","current_date","previous_date"})
+        for field,value in (("published_at","2026-12-25T16:30:00+09:00"),
+                            ("buy_current",-1),("frequency","daily"),
+                            ("current_date","2026-12-11")):
+            bad=copy.deepcopy(credit);bad["rows"][0][field]=value
+            out,_=authorized_credit_scores(bad,"2026-12-23",dates,now)
+            self.assertIsNone(out["1234"]["score"],field)
+        bad=copy.deepcopy(credit);bad["authorized_private_use"]=False
+        self.assertEqual(authorized_credit_scores(bad,"2026-12-23",dates,now)[0],{})
+        bad=copy.deepcopy(credit);bad["rows"]*=2
+        self.assertEqual(authorized_credit_scores(bad,"2026-12-23",dates,now)[0],{})
+
+    def test_volume_initial_gate_and_bad_evidence(self):
+        r,w,a=self.fixture()
+        r["primary_strategy"]="volume_initial_catch"
+        w[-2][4]=3_000_000
+        r["metrics"].update(previous_volume=3_000_000,volume_ratio_prev=.8,
+                            avg_turnover_5d=sum(b[3]*b[4] for b in w[-5:])/5)
+        self.assertTrue(screen_match(r["metrics"],r["primary_strategy"])["matched"])
+        c=chart_score_v6(r,w,a)
+        self.assertEqual(c["volume_breakdown"]["screen_volume_ratio"],0)
+        self.assertFalse(c["entry_confirmed"])
+        r["metrics"]["avg_turnover_5d"]*=2
+        self.assertIsNone(chart_score_v6(r,w,a))
+        r,w,a=self.fixture();r["primary_strategy"]="25MA_pullback"
+        r["metrics"]["volume_20d_ago"]*=2
+        self.assertIsNone(chart_score_v6(r,w,a))
+
 if __name__=="__main__":
     unittest.main()
