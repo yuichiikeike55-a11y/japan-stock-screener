@@ -201,5 +201,93 @@ class V3Optimizer(unittest.TestCase):
         r["trend_summary"].update(stock_ma25_direction="down",sector_ma25_direction="down")
         self.assertIn(score_v3(r,p)["rank"],(None,"C","D","E"))
 
+
+class V4Score(unittest.TestCase):
+    @staticmethod
+    def full_row():
+        row=sample()
+        row["metrics"].update(ma25_direction="up",ma75=95,rsi14=60,touched_ma25=True,recovered_ma25=True)
+        return row
+
+    @staticmethod
+    def valid_plan(atr=5,rr=2):
+        b,s=100,95
+        ratio=(b-s)/atr
+        eligible=ratio>=MIN_ATR and rr>=MIN_RR
+        return dict(model=V3_MODEL,buy=b,stop=s,target1=b+rr*(b-s),target2=120,
+                    atr14=atr,atr_ratio=ratio,rr1=rr,
+                    order_fit=5+5*int(rr>=MIN_RR)+atr_points(ratio),
+                    order="paper" if eligible else "skip")
+
+    def test_merged_30_no_legacy_duplicate_points(self):
+        r=self.full_row();p=self.valid_plan()
+        out=score_v4(r,p)
+        self.assertEqual(sum(V4_WEIGHTS.values()),100)
+        self.assertEqual(out["chart_breakdown"]["score"],30)
+        self.assertEqual(out["score"],100)
+        self.assertEqual(out["entry_decision"],"eligible")
+        r["final_evaluation"]["score_breakdown"].update(strategy_fit=0,technical=0)
+        r["metrics"].update(volume_ratio_prev=99,volume_ratio_20d=99)
+        r["final_evaluation"].update(multi_strategy_bonus=3,consecutive_hit_bonus=2)
+        self.assertEqual(out,score_v4(r,p))
+        self.assertNotIn("strategy_fit",out["components"])
+        self.assertNotIn("technical",out["components"])
+
+    def test_failed_atr_and_rr_no_B_or_better(self):
+        r=self.full_row()
+        for p in (self.valid_plan(atr=10),self.valid_plan(rr=.5)):
+            out=score_v4(r,p)
+            self.assertEqual(out["entry_decision"],"skip")
+            self.assertLess(out["score"],70)
+            self.assertIn(out["rank"],("C","D","E"))
+        self.assertEqual(order_score_30(self.valid_plan(atr=10))["atr"],0)
+        self.assertEqual(order_score_30(self.valid_plan(rr=.5))["rr"],0)
+        self.assertEqual(order_score_30(self.valid_plan(atr=6))["score"],27)
+
+    def test_score_rank_both_down_and_estimate_caps(self):
+        r=self.full_row();p=self.valid_plan()
+        r["metrics"]["ma25_direction"]="down"
+        r["trend_summary"].update(stock_ma25_direction="down",sector_ma25_direction="down")
+        out=score_v4(r,p)
+        self.assertEqual(out["chart_breakdown"]["trend_breakdown"]["ma25_direction"],0)
+        self.assertEqual(out["score"],69.9)
+        self.assertEqual(out["rank"],"C")
+        self.assertEqual(out["entry_decision"],"skip")
+        r["metrics"]["ma25_direction"]="up"
+        r["trend_summary"].update(stock_ma25_direction="up",sector_ma25_direction="up",
+                                  sector_direction_status="estimated")
+        self.assertEqual(score_v4(r,p)["score"],79.9)
+        self.assertEqual(score_v4(r,p)["rank"],"B")
+
+    def test_missing_parts_no_full_score_and_forged_order(self):
+        r=self.full_row();p=self.valid_plan()
+        r["final_evaluation"]["score_breakdown"]["market"]=None
+        out=score_v4(r,p)
+        self.assertEqual(out["max_score"],90)
+        self.assertIsNone(out["score"])
+        self.assertIsNone(out["rank"])
+        self.assertEqual(out["entry_decision"],"watch")
+        p["rr1"]=100
+        out=score_v4(r,p,15)
+        self.assertIsNone(out["score"])
+        self.assertIn("order_fit",out["missing_components"])
+        self.assertNotEqual(out["entry_decision"],"eligible")
+
+    def test_missing_chart_fields_no_zero_or_grade(self):
+        r=self.full_row()
+        r["metrics"].pop("ma25_direction")
+        out=score_v4(r,self.valid_plan())
+        self.assertIn("chart",out["missing_components"])
+        self.assertIsNone(out["rank"])
+
+    def test_all_strategy_pattern_points_bounded(self):
+        r=self.full_row()
+        r["metrics"].update(previous_close=101,high=110,low=98)
+        for name in ("25MA_pullback","reacceleration_pullback","initial_breakout_pullback","volume_initial_catch"):
+            r["primary_strategy"]=name
+            c=chart_score_30(r)
+            self.assertIsNotNone(c)
+            self.assertTrue(0<=c["pattern"]<=12 and 0<=c["score"]<=30)
+
 if __name__=="__main__":
     unittest.main()
