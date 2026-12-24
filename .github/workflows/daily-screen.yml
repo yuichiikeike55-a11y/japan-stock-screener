@@ -614,6 +614,17 @@ jobs:
               else:
                   assert 0 <= ev["score"] <= ev["score_cap"] <= 100
                   assert ev["score"] < 70 or row["entry_decision"] == "eligible"
+          v5 = json.loads(Path("output/evaluation/optimizer_v5_latest.json").read_text())
+          assert v5["official_publication_allowed"] is False and v5["base_date"] == trial["base_date"]
+          assert v5["unique_stock_count"] == v4["unique_stock_count"] == len(v5["results"])
+          assert v5["weights"] == v4["weights"]
+          for row in v5["results"]:
+              ev = row["evaluation"]
+              assert ev["official_publication_allowed"] is False
+              assert all(a["strategy"] in row["matched_strategies"] for a in row["alternatives"])
+              if ev["score"] is not None and ev["score"] >= 70:
+                  assert ev["screen_contract"]["matched"] and ev["entry_decision"] == "eligible"
+                  assert ev["chart_breakdown"]["entry_confirmed"]
           print("[PAPER LEDGER VALIDATED WITHOUT PUSH]", trial["base_date"], trial["unique_stock_count"])
           PYTEST
 
