@@ -291,6 +291,82 @@ def trading_sessions(start, end):
     return sessions.normalize()
 
 
+def retry_required_history(symbol, df, target):
+    """Retry an internal missing daily bar with a short, same-provider window.
+
+    Keep the primary full history unchanged unless all required gaps can be
+    filled, with matching OHLCV anchors and no conflict with any known field.
+    No interpolation, alternate market, or future bar is used. Limit to one
+    request per symbol/attempt; existing retry budget still applies.
+    """
+    if len(df) < 75 or df.index.has_duplicates or df.index[-1] != target:
+        return df, ()
+    sessions = trading_sessions(df.index[0], target)
+    if len(sessions) < 26 or sessions[-1] != target:
+        return df, ()
+    aligned = df.reindex(sessions)
+    valid = aligned[FIELDS].apply(_valid_bar, axis=1)
+    recent = valid.tail(26)
+    gaps = recent.index[~recent]
+    if len(gaps) == 0:
+        return df, ()
+    dates = tuple(x.strftime("%Y-%m-%d") for x in gaps)
+    if not valid.loc[target] or len(gaps) > 2:
+        # A missing latest bar remains subject to the original freshness gate.
+        return df, ()
+    # Include up to 5 preceding and 2 subsequent sessions to verify the
+    # price/share basis on both sides. Never request after BASE_DATE.
+    first = sessions.get_loc(gaps[0])
+    last = sessions.get_loc(gaps[-1])
+    if first < 3 or last >= len(sessions)-1:
+        return df, ()
+    start = sessions[max(0, first-5)]
+    end = sessions[min(len(sessions)-1, last+2)]
+    days = (end-start).days
+    try:
+        retry = _fetch(symbol, end, days, 1)
+        if (retry.empty or retry.index.has_duplicates or retry.index[-1] != end
+                or any(d not in sessions or d < start or d > end for d in retry.index)):
+            raise ValueError("short retry session mismatch")
+        overlap = [d for d in retry.index if d in df.index and valid.loc[d]
+                   and _valid_bar(retry.loc[d])]
+        if any(sum(x<d for x in overlap)<3 or sum(x>d for x in overlap)<1 for d in gaps):
+            raise ValueError("insufficient matching OHLCV anchors")
+        # Compare every returned shared bar and every existing finite field,
+        # including incomplete rows. Price tolerance is for floating-point
+        # representation only; volume must exactly agree in share units.
+        for d in retry.index.intersection(df.index):
+            old, new = df.loc[d], retry.loc[d]
+            if not _valid_bar(new):
+                if valid.loc[d]:
+                    raise ValueError("invalid overlapping retry bar")
+                continue
+            for k in FIELDS:
+                if math.isfinite(old[k]):
+                    same = old[k] == new[k] if k == "Volume" else math.isclose(
+                        old[k],new[k],rel_tol=0,abs_tol=1e-6)
+                    if not same:
+                        raise ValueError("conflicting observed field: " + k)
+        repaired = df.copy()
+        for d in gaps:
+            if d not in retry.index or not _valid_bar(retry.loc[d]):
+                raise ValueError("required day absent in targeted retry")
+            if not float(retry.loc[d,"Volume"]).is_integer():
+                raise ValueError("nonintegral share volume")
+            repaired.loc[d,FIELDS] = retry.loc[d,FIELDS].to_numpy()
+        repaired = repaired.sort_index()
+        if not repaired.reindex(sessions).tail(26)[FIELDS].apply(_valid_bar,axis=1).all():
+            raise ValueError("required window still incomplete")
+        repaired.attrs.update(df.attrs)
+        repaired.attrs["historical_retry_dates"] = list(dates)
+        print("[ETF HISTORICAL RETRY VERIFIED]", symbol, ",".join(dates), flush=True)
+        return repaired, dates
+    except Exception as exc:
+        print("[ETF HISTORICAL RETRY UNAVAILABLE]", symbol, ",".join(dates),
+              type(exc).__name__, str(exc), flush=True)
+        return df, ()
+
+
 def align_trading_history(df, target):
     """Use exchange session positions rather than positions of surviving rows.
 
@@ -531,6 +607,15 @@ def main(cache=None):
                     )
 
 
+            target = requested_date if requested_date is not None else df.index[-1]
+            # Work on the raw primary response so partially populated finite
+            # fields can be checked, before quality filtering drops rows.
+            # Cached successful results already have a complete window.
+            if key not in cache and requested_date is not None:
+                df, _ = retry_required_history(symbol, df, target)
+                original = df.copy()
+            repair_dates = df.attrs.get("historical_retry_dates", [])
+
             raw_target = (
                 df.loc[requested_date].to_dict()
                 if requested_date is not None
@@ -573,6 +658,7 @@ def main(cache=None):
 
             record["history_validation"] = "xtks_consecutive_v1"
             record["retrieval_route"] = route
+            record["historical_retry_dates"] = list(repair_dates)
             cache[key] = original
             latest_results.append(record)
 
@@ -590,6 +676,7 @@ def main(cache=None):
                     "generated_at": datetime.now(
                         timezone.utc
                     ).isoformat(),
+                    "historical_retry_dates": list(repair_dates),
                     "history": build_history_records(df),
                 },
             ))
