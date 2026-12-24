@@ -83,9 +83,59 @@ class Simulation(unittest.TestCase):
                 self.assertEqual(v2["unique_stock_count"],1)
                 self.assertTrue(p.read(p.BOOK/"optimizer_v2_summary.json")["comparison"])
                 self.assertIn("optimized_plan",p.read(saved)["rows"][0])
+                self.assertIn("v3_rows",p.read(saved))
+                v3=p.read(p.BOOK/"optimizer_v3_latest.json")
+                self.assertFalse(v3["official_publication_allowed"])
+                self.assertEqual(v3["unique_stock_count"],1)
+                self.assertEqual(v3["expanded_coverage"],"unavailable")
+                self.assertEqual(v3["entry_eligible"],0)
+                self.assertTrue(p.read(p.BOOK/"optimizer_v3_summary.json")["comparison"])
+                self.assertEqual(len(list((p.BOOK/"v3_reviews").glob("2026-12-21-*.json"))),3)
             finally:
                 os.chdir(cwd)
 
+
+    def test_v3_expanded_cohort_guard(self):
+        from test_order_optimizer import V3Optimizer
+        import copy
+        row,window,atr=V3Optimizer.fixture()
+        row.update(code="1234",name="test",base_date="2026-12-23")
+        row["metrics"].update(code="1234",base_date=row["base_date"])
+        source=dict(base_date=row["base_date"],results=[row])
+        inputs=dict(atr={"1234":atr,"5678":atr},windows={"1234":window,"5678":window})
+        extra=copy.deepcopy(row)
+        extra["code"]="5678";extra["metrics"]["code"]="5678"
+        expanded=dict(base_date=row["base_date"],results=[extra])
+        rows,coverage=p.make_v3_rows(source,inputs,[{"code":"1234"}],expanded)
+        self.assertEqual(coverage,"all_uncapped_25ma_hits")
+        self.assertEqual([x["source"] for x in rows],["original","uncapped_25ma"])
+        self.assertTrue(all(not x["official_publication_allowed"] for x in rows))
+        expanded["base_date"]="2026-12-22"
+        rows,coverage=p.make_v3_rows(source,inputs,[{"code":"1234"}],expanded)
+        self.assertEqual((len(rows),coverage),(1,"unavailable"))
+
+    def test_uncapped_screen_same_filters(self):
+        # Exercise the actual function body without importing data-feed modules.
+        import ast
+        import pandas as pd
+        import numpy as np
+        source=ast.parse(Path("screener.py").read_text())
+        names=("PRICE_MIN","PRICE_MAX","HIGH52_GAP_MIN","HIGH52_GAP_MAX",
+               "AVG_TURNOVER_5D_MIN","VOLUME_RATIO_MIN","VOLUME_RATIO_MAX",
+               "MA5_GAP_MIN","MA25_GAP_MIN","MA25_GAP_MAX")
+        nodes=[node for node in source.body if
+               (isinstance(node,ast.FunctionDef) and node.name=="apply_screen") or
+               (isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id in names for t in node.targets))]
+        ns={"pd":pd,"np":np};exec(compile(ast.Module(body=nodes,type_ignores=[]),"screener.py","exec"),ns)
+        df=pd.DataFrame([dict(code=str(i),close=2000,high52_gap_pct=-5,avg_turnover_5d=2e9+i,
+                              volume_ratio_20d=1.5,ma5_gap_pct=1,ma25_gap_pct=1) for i in range(15)])
+        df.loc[0,"volume_ratio_20d"]=0.2
+        limited=ns["apply_screen"](df)
+        expanded=ns["apply_screen"](df,limit=None)
+        self.assertEqual(len(limited),10)
+        self.assertEqual(len(expanded),14)
+        self.assertNotIn("0",set(expanded["code"]))
+        self.assertEqual(limited["code"].tolist(),expanded.head(10)["code"].tolist())
 
     def test_etf_cache_requires_guarded_same_session(self):
         from unittest.mock import patch
