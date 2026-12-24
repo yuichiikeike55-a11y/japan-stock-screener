@@ -672,6 +672,31 @@ jobs:
                       if not stats["resolved"]:
                           assert stats["win_pct"] is None
           print("[RANK PERFORMANCE VERIFIED]", ranks["review_count"], "review files")
+          components = json.loads(Path("output/evaluation/component_performance_latest.json").read_text())
+          assert components["official_publication_allowed"] is False
+          assert components["as_of"] == trial["base_date"] and components["group_count"] == 54
+          assert components["review_count"] == ranks["review_count"] and len(components["reports"]) == 6
+          assert {(i["score_model"],i["sessions"]) for i in components["reports"]} == {(m,n) for m in ("v5","v6") for n in (1,3,5)}
+          for item in components["reports"]:
+              assert item["path"] == f'output/evaluation/component_performance_{item["score_model"]}_{item["sessions"]}d_latest.json'
+              part = json.loads(Path(item["path"]).read_text())
+              assert part["as_of"] == components["as_of"] and part["official_publication_allowed"] is False
+              assert len(part["groups"]) == item["group_count"] == 9
+              for group in part["groups"]:
+                  assert group["model"] == item["score_model"] and group["sessions"] == item["sessions"]
+                  assert ("credit" in group["items"]) == (group["model"] == "v6")
+                  assert ("volume_supply" in group["items"]) == (group["model"] == "v5")
+                  for key, score in group["items"].items():
+                      assert score["known"] + score["missing"] == group["orders"]
+                      assert sum(b["n"] for b in score["bands"].values()) == score["known"]
+                      for b in score["bands"].values():
+                          for target in ("target1","target2"):
+                              stats = b[target]
+                              assert stats["orders"] == b["n"]
+                              assert stats["opportunity_assessed"] + stats["opportunity_unknown"] == stats["orders"]
+                              assert stats["resolved"] <= stats["filled"] <= stats["assessed"] <= stats["orders"]
+                  assert all(not ("chart" in (c["a"],c["b"]) and any(k.startswith("chart_") for k in (c["a"],c["b"]))) for c in group["score_overlap"])
+          print("[COMPONENT PERFORMANCE VERIFIED]", components["review_count"], "review files", len(components["reports"]), "shards")
           print("[PAPER LEDGER VALIDATED WITHOUT PUSH]", trial["base_date"], trial["unique_stock_count"])
           print("[V6 VERIFIED]", "base_date", v6["base_date"], "candidates", v6["unique_stock_count"],
                 "credit_evaluated", v6["credit_evaluated_count"], "complete", v6["complete_evaluations"],
@@ -688,6 +713,7 @@ jobs:
             output/evaluation/optimizer_v6_latest.json
             output/evaluation/strategy_performance_latest.json
             output/evaluation/rank_performance_latest.json
+            output/evaluation/component_performance*_latest.json
           if-no-files-found: error
           retention-days: 7
 
