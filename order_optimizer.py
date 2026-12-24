@@ -612,3 +612,266 @@ def score_v4(row,plan,market_score=None):
                     missing_components=list(V4_WEIGHTS),chart_breakdown=None,order_breakdown=None,
                     rank=None,score_cap=None,cap_reasons=["unverified_source_evaluation"],
                     entry_decision="skip",bonus=0,official_publication_allowed=False,detail=str(exc))
+
+
+# Shared extraction contract. The production threshold values are identical to
+# the previous four screener functions. A broad hit and an entry-confirmed
+# pattern are deliberately distinct states.
+V5_MODEL="strategy_specific_aligned_v5"
+SCREEN_RULES={
+    "25MA_pullback": {
+        "close":(1000,4000),"high52_gap_pct":(-8,-3),"avg_turnover_5d":(1_000_000_000,None),
+        "volume_ratio_20d":(1.2,2.0),"ma5_gap_pct":(0,None),"ma25_gap_pct":(-2,3)},
+    "reacceleration_pullback":{
+        "close":(700,4000),"high52_gap_pct":(-10,-3),"avg_turnover_5d":(1_500_000_000,None),
+        "volume_ratio_prev":(1.2,2.5),"ma25_gap_pct":(-3,5),"rsi14":(45,60),"volume":(1_500_000,None)},
+    "initial_breakout_pullback":{
+        "close":(1000,5000),"high52_gap_pct":(-6,1),"avg_turnover_5d":(1_500_000_000,None),
+        "volume_ratio_prev":(1.3,2.5),"ma25_gap_pct":(0,8),"rsi14":(50,65)},
+    "volume_initial_catch":{
+        "close":(700,4000),"high52_gap_pct":(-5,2),"avg_turnover_5d":(1_500_000_000,None),
+        "volume_ratio_prev":(.8,None),"ma25_gap_pct":(0,3),"rsi14":(45,55),"volume":(1_500_000,None)},
+}
+V5_CHART_WEIGHTS={"25MA_pullback":(12,14,4),"reacceleration_pullback":(10,15,5),
+                  "initial_breakout_pullback":(10,16,4),"volume_initial_catch":(8,16,6)}
+# Ideal RSI bands are contained in the actual screener's RSI filter when
+# present. No artificial credit for a value which could not pass extraction.
+V5_RSI_IDEAL={"25MA_pullback":(45,60),"reacceleration_pullback":(48,60),
+              "initial_breakout_pullback":(55,65),"volume_initial_catch":(48,55)}
+
+
+def screen_match(metrics,strategy):
+    from numbers import Real
+    failures=[];missing=[]
+    for k,(lo,hi) in SCREEN_RULES[strategy].items():
+        value=metrics.get(k)
+        if isinstance(value,bool) or not isinstance(value,Real) or not math.isfinite(value):
+            missing.append(k)
+        elif (lo is not None and value<lo) or (hi is not None and value>hi):
+            failures.append(k)
+    return dict(strategy=strategy,matched=not failures and not missing,
+                outside_limits=failures,missing_fields=missing)
+
+
+def screen_frame(metrics,strategy,limit=None):
+    """Exactly the existing inclusive filters on valid finite inputs."""
+    if metrics.empty:
+        return metrics.copy()
+    rules=SCREEN_RULES[strategy]
+    missing=set(rules)-set(metrics.columns)
+    if missing:
+        raise KeyError("missing screen columns: "+",".join(sorted(missing)))
+    # Use same predicate for DataFrame selection and paper strategy scoring.
+    selected=metrics.apply(lambda r:screen_match(r,strategy)["matched"],axis=1)
+    out=metrics[selected].copy().sort_values("avg_turnover_5d",ascending=False)
+    return out if limit is None else out.head(limit)
+
+
+def _reaction(bar, previous):
+    o,h,l,c,_=bar
+    lower_wick=min(o,c)-l
+    body=abs(c-o)
+    # A completed positive candle or a meaningful lower wick, with an
+    # improving close; a flat candle does not manufacture a reaction.
+    return (c>previous and c>o) or (h>l and lower_wick>0 and lower_wick>=max(body,(h-l)*.25))
+
+
+def _prior_wave(window):
+    # A prior completed upswing, with at least two earlier bars and two
+    # completed later bars. Do not use the current candle as the prior peak.
+    peak_i=max(range(2,18),key=lambda i:(window[i][1],i))
+    peak=window[peak_i][1]
+    prior_low=min(x[2] for x in window[:peak_i])
+    dip=min(x[2] for x in window[peak_i+1:])
+    return (peak/prior_low-1)*100,(1-dip/peak)*100
+
+
+def _breakout_structure(window,atr):
+    """Evaluate a completed breakout above a prior 10-session range, then retest.
+    No bar after the base date and no inferred intraday order.
+    """
+    best=None
+    for i in range(10,20):
+        preceding=window[i-10:i]
+        upper=max(x[1] for x in preceding)
+        lower=min(x[2] for x in preceding)
+        close=window[i][3]
+        if close<=upper:
+            continue
+        after=window[i+1:]
+        compact=upper-lower<=5*atr
+        nearby=abs(window[-1][3]-upper)<=1.5*atr
+        holds=all(x[3]>=upper-.25*atr for x in after) and window[-1][3]>=upper
+        retest=bool(after) and holds and any(x[2]<=upper+.25*atr and x[3]>=upper for x in after)
+        candidate=dict(level=upper,range_compact=compact,near_range_upper=nearby,
+                       breakout_confirmed=True,retest_confirmed=retest,breakout_index=i)
+        key=(retest,compact and nearby,i)
+        if best is None or key>best[0]:
+            best=(key,candidate)
+    if best:
+        return best[1]
+    prior=window[-11:-1]
+    upper=max(x[1] for x in prior);lower=min(x[2] for x in prior)
+    return dict(level=upper,range_compact=upper-lower<=5*atr,
+                near_range_upper=abs(window[-1][3]-upper)<=1.5*atr,
+                breakout_confirmed=False,retest_confirmed=False,breakout_index=None)
+
+
+def chart_score_v5(row,window,atr):
+    """Strategy-specific 30-point chart, passing the same screening contract.
+    Post-screen confirmation is a separate trade gate, not a second volume score.
+    All additional pattern evidence comes from completed, validated bars.
+    """
+    m=row["metrics"];strategy=row["primary_strategy"]
+    screen=screen_match(m,strategy)
+    if not screen["matched"] or not valid_window(row,window,atr):
+        return None
+    close,ma25,ma75,rsi=(m.get(k) for k in ("close","ma25","ma75","rsi14"))
+    direction=m.get("ma25_direction");tr=row.get("trend_summary") or {}
+    if (direction not in ("up","flat","down") or
+        (tr.get("stock_ma25_direction") is not None and direction!=tr["stock_ma25_direction"]) or
+        not all(number(x,True) for x in (close,ma25,ma75)) or not number(rsi) or not 0<=rsi<=100):
+        return None
+    # The stock's reported daily price and ratios must be consistent with the
+    # observed completed bars; 20-session high/low/ATR already validated.
+    for actual,reported in ((window[-1][0],m.get("open")),(window[-1][1],m.get("high")),
+                            (window[-2][3],m.get("previous_close")),
+                            (window[-1][4],m.get("volume")),
+                            (window[-1][4]/window[-2][4],m.get("volume_ratio_prev"))):
+        if not number(reported,True) or not math.isclose(actual,reported,rel_tol=1e-5,abs_tol=.01):
+            return None
+    gap=round((close/ma25-1)*100,10)
+    if not math.isclose(gap,m.get("ma25_gap_pct"),abs_tol=.01):
+        return None
+    tw,pw,rw=V5_CHART_WEIGHTS[strategy]
+    slope_max={"25MA_pullback":8,"reacceleration_pullback":7,
+               "initial_breakout_pullback":7,"volume_initial_catch":5}[strategy]
+    trend_parts={"ma25_direction":slope_max if direction=="up" else slope_max/2 if direction=="flat" else 0,
+                 "ma25_above_ma75":(tw-slope_max)*int(ma25>ma75)}
+    ideal_lo,ideal_hi=V5_RSI_IDEAL[strategy]
+    # Three-step fit, nested in the exact source range. Other RSI values
+    # remain available to broad 25MA screening, with lower/no points only.
+    momentum=rw if ideal_lo<=rsi<=ideal_hi else rw/2 if ideal_lo-5<=rsi<=ideal_hi+5 else 0
+    evidence={};gate={}
+    trend_ready=(direction in ("up","flat") if strategy=="volume_initial_catch" else direction=="up")
+    gate["strategy_trend_direction"]=trend_ready
+    if strategy!="volume_initial_catch":
+        gate["ma25_above_ma75"]=ma25>ma75
+    bar,prev=window[-1],window[-2]
+    positive=_reaction(bar,prev[3])
+    if strategy=="25MA_pullback":
+        touch,recover=m.get("touched_ma25"),m.get("recovered_ma25")
+        if not isinstance(touch,bool) or not isinstance(recover,bool):
+            return None
+        pattern_parts={"ma25_reaction":6 if recover else 3 if touch else 0,
+                       "near_ma25":5 if 0<=gap<=2 else 3 if -2<=gap<=3 else 0,
+                       "reversal_candle":3*int(positive)}
+        # A confirmed rebound is the preferred score; a future touch can
+        # still be waited for if price has not fallen through the 25MA.
+        gate["ma25_support_not_broken"]=close>=ma25
+        gate["rsi_not_overheated"]=rsi<75
+    elif strategy=="reacceleration_pullback":
+        ascent,depth=_prior_wave(window)
+        reaction=7 if close>prev[1] else 4 if close>prev[3] and positive else 0
+        pattern_parts={"prior_upswing":4 if ascent>=3 else 2 if ascent>=1.5 else 0,
+                       "controlled_pullback":4 if 3<=depth<=8 else 2 if 1.5<=depth<=10 else 0,
+                       "reacceleration":reaction}
+        evidence.update(prior_ascent_pct=ascent,pullback_depth_pct=depth)
+        gate["prior_upswing_observed"]=ascent>=1.5
+        gate["controlled_pullback_observed"]=1.5<=depth<=10
+        gate["reacceleration_observed"]=reaction>0
+    elif strategy=="initial_breakout_pullback":
+        z=_breakout_structure(window,atr)
+        pattern_parts={"range_structure":5 if z["range_compact"] and z["near_range_upper"] else 3 if z["near_range_upper"] else 0,
+                       "breakout_confirmed":6*int(z["breakout_confirmed"]),
+                       "retest_confirmed":5*int(z["retest_confirmed"])}
+        gate["confirmed_breakout_and_retest"]=z["breakout_confirmed"] and z["retest_confirmed"]
+        gate["near_breakout_level"]=z["near_range_upper"]
+        evidence["breakout_structure"]=z
+    else:
+        hi,lo=bar[1],bar[2]
+        position=(close-lo)/(hi-lo) if hi>lo else 0
+        short_upper=max(x[1] for x in window[-6:-1])
+        pattern_parts={"price_advance":6*int(close>prev[3]),
+                       "close_position":5 if position>=.7 else 3 if position>=.5 else 0,
+                       "short_range_escape":5 if close>short_upper else 3 if close>=short_upper-.25*atr else 0}
+        # Old screen .8 is a broad prefilter, not confirmed volume expansion.
+        # Use a real previous-day comparison; do not mislabel the existing
+        # 20-days-ago ratio as a 20-day mean. Confirmed volume receives no
+        # chart points because supply is already a separate five-point score.
+        gate["volume_expansion_confirmed"]=m["volume_ratio_prev"]>=1.2
+        gate["positive_price_response"]=close>prev[3]
+        evidence.update(close_position=position,short_range_upper=short_upper)
+    trend=sum(trend_parts.values());pattern=sum(pattern_parts.values())
+    if not (0<=trend<=tw and 0<=pattern<=pw and 0<=momentum<=rw):
+        raise ValueError("v5 chart weights violated")
+    return dict(score=trend+pattern+momentum,trend=trend,pattern=pattern,momentum=momentum,
+                weights={"trend":tw,"pattern":pw,"momentum":rw},trend_breakdown=trend_parts,
+                pattern_breakdown=pattern_parts,rsi_ideal=list(V5_RSI_IDEAL[strategy]),
+                screen_contract=screen,entry_confirmation=gate,entry_confirmed=all(gate.values()),
+                evidence=evidence,indicator_ownership="strategy_specific_unique_signals_v5")
+
+
+def score_v5(row,plan,window,atr,market_score=None):
+    """Same 30/25/10/5/30 totals; reuse existing no-entry cap and replace the
+    old common chart score with the strategy-specific score only."""
+    baseline=score_v4(row,plan,market_score)
+    try:
+        chart=chart_score_v5(row,window,atr)
+        contract=screen_match(row["metrics"],row["primary_strategy"])
+        parts=dict(baseline["components"])
+        parts["chart"]=chart["score"] if chart else None
+        missing=[k for k,v in parts.items() if v is None]
+        maximum=sum(V4_WEIGHTS[k] for k,v in parts.items() if v is not None)
+        raw=round(sum(v for v in parts.values() if v is not None),1) if maximum else None
+        reasons=list(baseline["cap_reasons"])
+        cap=baseline.get("score_cap")
+        if cap is None:
+            cap=59.9
+        if not contract["matched"]:
+            cap=min(cap,59.9);reasons.append("screen_contract_not_matched")
+        if chart and not chart["entry_confirmed"]:
+            cap=min(cap,69.9);reasons.extend(k for k,ok in chart["entry_confirmation"].items() if not ok)
+        complete=not missing and "trend_unconfirmed" not in reasons and contract["matched"]
+        final=min(raw,cap) if complete else None
+        rank=next(l for cutoff,l in zip((90,80,70,60,50,0),LABELS) if final>=cutoff) if complete else None
+        eligible=(complete and chart["entry_confirmed"] and plan.get("order")=="paper" and rank in ("S","A","B"))
+        decision="eligible" if eligible else "watch" if not complete and chart and chart["entry_confirmed"] and plan.get("order")=="paper" and cap>=70 else "skip"
+        return dict(baseline,model=V5_MODEL,score=final,raw_score=raw,max_score=maximum,
+                    components=parts,chart_breakdown=chart,screen_contract=contract,
+                    missing_components=missing,rank=rank,score_cap=cap,cap_reasons=reasons,
+                    entry_decision=decision,official_publication_allowed=False)
+    except (KeyError,TypeError,ValueError,OverflowError) as exc:
+        return dict(baseline,model=V5_MODEL,score=None,raw_score=None,max_score=0,
+                    components={k:None for k in V4_WEIGHTS},missing_components=list(V4_WEIGHTS),rank=None,
+                    chart_breakdown=None,score_cap=None,cap_reasons=["unverified_strategy_inputs"],
+                    entry_decision="skip",detail=str(exc),official_publication_allowed=False)
+
+
+def evaluate_v5_strategies(row,atr,window,market_score=None):
+    """Independently evaluate every strategy meeting the *same* source
+    filters, including an uncapped 25MA hit on a stock from another strategy.
+    Never score an unverified or nonmatching strategy as a candidate.
+    """
+    m=row["metrics"];contracts=[screen_match(m,k) for k in SCREEN_RULES]
+    alternatives=[]
+    for contract in contracts:
+        if not contract["matched"]:
+            continue
+        candidate=dict(row,primary_strategy=contract["strategy"])
+        plan=plan_v3(candidate,atr,window)
+        ev=score_v5(candidate,plan,window,atr,market_score)
+        alternatives.append(dict(strategy=contract["strategy"],plan=plan,evaluation=ev))
+    if alternatives:
+        def key(x):
+            e=x["evaluation"]
+            return (e["entry_decision"]=="eligible",e["score"] is not None,e["max_score"],
+                    e["score"] if e["score"] is not None else e["raw_score"] if e["raw_score"] is not None else -1)
+        best=max(alternatives,key=key)
+    else:
+        candidate=row
+        plan=dict(model=V3_MODEL,order="skip",order_fit=None,reason="no_matching_screen",
+                  official_publication_allowed=False)
+        best=dict(strategy=row["primary_strategy"],plan=plan,evaluation=score_v5(candidate,plan,window,atr,market_score))
+    return dict(**best,matched_strategies=[x["strategy"] for x in contracts if x["matched"]],
+                screen_contracts=contracts,alternatives=alternatives)
