@@ -289,5 +289,91 @@ class V4Score(unittest.TestCase):
             self.assertIsNotNone(c)
             self.assertTrue(0<=c["pattern"]<=12 and 0<=c["score"]<=30)
 
+
+class V5Aligned(unittest.TestCase):
+    @staticmethod
+    def fixture():
+        r,w,_=V3Optimizer.fixture()
+        w=[[v*10 for v in b[:4]]+[2_000_000] for b in w]
+        w[-2][4]=1_500_000
+        w[-1]=[1040,1120,1000,1100,2_400_000]
+        m=r["metrics"]
+        m.update(close=1100,open=1040,high=1120,low=1000,volume=2_400_000,
+                 previous_close=w[-2][3],previous_low=w[-2][2],previous_volume=w[-2][4],
+                 volume_ratio_prev=1.6,volume_ratio_20d=1.5,
+                 low20=min(b[2] for b in w),high20=max(b[1] for b in w),high52=1140,
+                 ma25=1080,ma75=900,ma5=1090,ma25_direction="up",rsi14=55,
+                 ma25_gap_pct=(1100/1080-1)*100,ma5_gap_pct=(1100/1090-1)*100,
+                 high52_gap_pct=(1100/1140-1)*100,
+                 avg_turnover_5d=2_000_000_000,touched_ma25=True,recovered_ma25=True)
+        a=sum(max(y[1],x[3])-min(y[2],x[3]) for x,y in zip(w[-15:],w[-14:]))/14
+        return r,w,a
+
+    def test_rsi_ideal_inside_screen_and_weights(self):
+        for strategy,weights in V5_CHART_WEIGHTS.items():
+            self.assertEqual(sum(weights),30)
+            if "rsi14" in SCREEN_RULES[strategy]:
+                lo,hi=SCREEN_RULES[strategy]["rsi14"]
+                a,b=V5_RSI_IDEAL[strategy]
+                self.assertTrue(lo<=a<=b<=hi)
+
+    def test_four_shared_filters_and_independent_scores(self):
+        r,w,a=self.fixture()
+        result=evaluate_v5_strategies(r,a,w,15)
+        self.assertEqual(set(result["matched_strategies"]),set(SCREEN_RULES))
+        self.assertEqual(len(result["alternatives"]),4)
+        for alt in result["alternatives"]:
+            ev=alt["evaluation"]
+            self.assertTrue(ev["screen_contract"]["matched"])
+            self.assertIsNotNone(ev["chart_breakdown"],alt["strategy"])
+            self.assertEqual(sum(ev["chart_breakdown"]["weights"].values()),30)
+            self.assertLessEqual(ev["chart_breakdown"]["score"],30)
+            if ev["score"]>=70:
+                self.assertEqual(ev["entry_decision"],"eligible")
+        r["metrics"]["rsi14"]=61
+        result=evaluate_v5_strategies(r,a,w,15)
+        self.assertNotIn("volume_initial_catch",result["matched_strategies"])
+        self.assertNotIn("reacceleration_pullback",result["matched_strategies"])
+        self.assertIn("initial_breakout_pullback",result["matched_strategies"])
+
+    def test_volume_prefilter_not_confirmation(self):
+        r,w,a=self.fixture()
+        r["primary_strategy"]="volume_initial_catch"
+        w[-2][4]=3_000_000
+        r["metrics"].update(previous_volume=3_000_000,volume_ratio_prev=.8)
+        self.assertTrue(screen_match(r["metrics"],r["primary_strategy"])["matched"])
+        chart=chart_score_v5(r,w,a)
+        self.assertFalse(chart["entry_confirmation"]["volume_expansion_confirmed"])
+        ev=score_v5(r,plan_v3(r,a,w),w,a,15)
+        self.assertLess(ev["score"],70)
+        self.assertEqual(ev["entry_decision"],"skip")
+        self.assertNotIn("volume",chart["pattern_breakdown"])
+
+    def test_breakout_not_retest_and_no_buy(self):
+        r,w,a=self.fixture()
+        r["primary_strategy"]="initial_breakout_pullback"
+        chart=chart_score_v5(r,w,a)
+        self.assertFalse(chart["entry_confirmation"]["confirmed_breakout_and_retest"])
+        ev=score_v5(r,plan_v3(r,a,w),w,a,15)
+        self.assertNotEqual(ev["entry_decision"],"eligible")
+
+    def test_no_screen_match_or_missing_history_never_ranked(self):
+        r,w,a=self.fixture()
+        r["metrics"]["avg_turnover_5d"]=1
+        result=evaluate_v5_strategies(r,a,w,15)
+        self.assertFalse(result["matched_strategies"])
+        self.assertIsNone(result["evaluation"]["score"])
+        self.assertEqual(result["evaluation"]["entry_decision"],"skip")
+        r,w,a=self.fixture()
+        result=evaluate_v5_strategies(r,a,w[:-1],15)
+        self.assertIsNone(result["evaluation"]["score"])
+        self.assertIn("chart",result["evaluation"]["missing_components"])
+
+    def test_missing_and_nonfinite_screen_input_fails_closed(self):
+        r,w,a=self.fixture()
+        r["metrics"]["avg_turnover_5d"]=float("inf")
+        self.assertIn("avg_turnover_5d",screen_match(r["metrics"],"25MA_pullback")["missing_fields"])
+        self.assertFalse(screen_match(r["metrics"],"25MA_pullback")["matched"])
+
 if __name__=="__main__":
     unittest.main()
