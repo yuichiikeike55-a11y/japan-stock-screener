@@ -62,7 +62,7 @@ jobs:
         run: |
           set -euo pipefail
           cp -- .screener-source/{screener,sector_indices,market_data_runner,validate_screening_output}.py .
-          cp -- .screener-source/{phase_one,sector_breadth,test_phase_one,test_sector_recovery,trend_contract,test_trend_contract,order_optimizer,test_order_optimizer,market_internal,test_market_internal}.py .
+          cp -- .screener-source/{phase_one,sector_breadth,test_phase_one,test_sector_recovery,trend_contract,test_trend_contract,order_optimizer,test_order_optimizer,market_internal,test_market_internal,gate_research,test_gate_research}.py .
           mkdir -p market_data scripts
           cp -- .screener-source/market_data/*.py market_data/
           cp -- .screener-source/scripts/export_stock_json.py scripts/
@@ -183,7 +183,7 @@ jobs:
 
       - name: Check Python syntax
         run: |
-          python -m unittest test_phase_one test_sector_recovery test_trend_contract test_order_optimizer test_market_internal
+          python -m unittest test_phase_one test_sector_recovery test_trend_contract test_order_optimizer test_market_internal test_gate_research
           python -m py_compile \
             market_data_runner.py \
             sector_indices.py \
@@ -586,11 +586,15 @@ jobs:
           CREDIT_SNAPSHOT_JSON: ${{ secrets.CREDIT_SNAPSHOT_JSON }}
         run: |
           python phase_one.py
+          python gate_research.py
           python - <<'PYTEST'
           import json
           from pathlib import Path
           trial = json.loads(Path("output/evaluation/trial_latest.json").read_text())
           summary = json.loads(Path("output/evaluation/summary.json").read_text())
+          gate = json.loads(Path("research/order_gate/performance_latest.json").read_text())
+          assert gate["official_publication_allowed"] is False and gate["as_of"] == trial["base_date"]
+          assert gate["model"] == "frozen_order_gate_research_v1" and len(gate["groups"]) == 15
           assert not trial["official_publication_allowed"]
           assert trial["base_date"] == summary["as_of"]
           assert trial["unique_stock_count"] > 0
@@ -723,6 +727,15 @@ jobs:
             output/evaluation/strategy_performance_latest.json
             output/evaluation/rank_performance_latest.json
             output/evaluation/component_performance*_latest.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload private order-gate research (separate archive)
+        if: ${{ !inputs.publish && steps.paper_validation.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-order-gate-research
+          path: research/order_gate/performance_latest.json
           if-no-files-found: error
           retention-days: 7
 
@@ -943,6 +956,11 @@ jobs:
           if [[ "$OFFICIAL_BASE_85" == "true" ]]; then
             if python phase_one.py; then
               git add -f -- output/evaluation output/sector_breadth_latest.json
+              if python gate_research.py; then
+                git add -f -- research/order_gate
+              else
+                echo "::warning::Order-gate research failed; existing screening is unchanged."
+              fi
             else
               echo "::error::Paper ledger update failed. See the phase_one traceback."
               echo "LEDGER_FAILED=1" >> "$GITHUB_ENV"
