@@ -1,5 +1,6 @@
 """Private paper ledger. No broker access. Independent of production score assignment."""
 from collections import defaultdict
+from itertools import combinations
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -600,12 +601,9 @@ def rank_order_check(bands,target):
     return dict(adjacent=comparisons,ordering=ordering)
 
 
-def rank_performance(as_of):
-    """Consume existing immutable pre-open strategy reviews, never re-rank.
-    Aggregate separately by model, horizon, selected stock or independent
-    strategy; no pooling of duplicated alternatives across strategies."""
-    groups=defaultdict(list)
-    files=0;future_files=0
+def validated_strategy_records(as_of):
+    """Shared identity and no-lookahead checks for research aggregators."""
+    files=0;future_files=0;records=[]
     for path in sorted((BOOK/"strategy_reviews").glob("*.json")):
         doc=read(path);day=doc["strategy_day"];n=doc["sessions"];end=doc["end_date"]
         if (doc.get("model")!=STRATEGY_REVIEW_MODEL or n not in HORIZONS
@@ -624,13 +622,26 @@ def rank_performance(as_of):
                 raise ValueError("invalid or duplicate strategy review row")
             seen.add(key)
             band=rank_review_band(r)
-            groups[(model,n,"independent_strategy",strategy,band)].append((day,r))
             if r["selected"]:
                 k=(code,model)
                 if k in selected:
                     raise ValueError("duplicate selected stock review")
                 selected.add(k)
-                groups[(model,n,"selected_stock",None,band)].append((day,r))
+            records.append((day,n,r,band))
+    return records,files,future_files
+
+
+def rank_performance(as_of):
+    """Consume existing immutable pre-open strategy reviews, never re-rank.
+    Aggregate separately by model, horizon, selected stock or independent
+    strategy; no pooling of duplicated alternatives across strategies."""
+    groups=defaultdict(list)
+    records,files,future_files=validated_strategy_records(as_of)
+    for day,n,r,band in records:
+        model=r["model"];strategy=r["strategy"]
+        groups[(model,n,"independent_strategy",strategy,band)].append((day,r))
+        if r["selected"]:
+            groups[(model,n,"selected_stock",None,band)].append((day,r))
     result=[]
     for model in STRATEGY_MODELS:
         for n in HORIZONS:
@@ -651,6 +662,205 @@ def rank_performance(as_of):
         scope_note="selected_stock_one_per_code_day_model; independent_strategies_overlap_do_not_sum",
         return_policy="filled_resolved_expectancy; opportunity_includes_confirmed_unfilled_or_cancel_as_zero; unknown_excluded",
         nonentry_policy="CDE_and_unranked_counts_only_no_fabricated_trade_outcomes")
+
+
+
+COMPONENT_REVIEW_MODEL="frozen_component_performance_v1"
+COMPONENT_BANDS=("low","middle","high")
+COMPONENT_MIN_OBSERVATIONS=30
+COMPONENT_MIN_SESSIONS=5
+
+
+def component_weights(model,strategy=None):
+    """Only leaf chart items for strategy-specific breakdowns; never add
+    them to the parent in an alternative total or correlate parent/child."""
+    weights=dict(V6_WEIGHTS if model=="v6" else V4_WEIGHTS)
+    if strategy is not None:
+        if model=="v6":
+            ch=V6_CHART_WEIGHTS[strategy]
+            weights.update(chart_trend=ch["trend"],chart_pattern=ch["pattern"],chart_rsi=ch["momentum"],
+                chart_volume_growth=V6_VOLUME_THRESHOLDS[strategy]["max_points"],chart_turnover=2)
+        else:
+            t,p,r=V5_CHART_WEIGHTS[strategy]
+            weights.update(chart_trend=t,chart_pattern=p,chart_rsi=r)
+    return weights
+
+
+def component_values(row):
+    """Read frozen points only. Invalid root or leaf breakdown omitted,
+    with separate diagnostics; never fill a missing value with zero."""
+    model=row["model"];strategy=row["strategy"];root=component_weights(model)
+    weights=component_weights(model,strategy)
+    values={k:None for k in weights};errors=[]
+    parts=row.get("components")
+    def valid(value,max_points):
+        return isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value) and 0<=value<=max_points
+    if (not isinstance(parts,dict) or set(parts)!=set(root)
+        or any(v is not None and not valid(v,root[k]) for k,v in parts.items())
+        or sum(root[k] for k,v in parts.items() if v is not None)!=row.get("max_score")
+        or (row.get("rank") is not None and any(v is None for v in parts.values()))):
+        return values,["invalid_root_components"]
+    values.update(parts)
+    if parts["chart"] is not None:
+        ch=row.get("chart_subscores");cw=row.get("chart_weights");bd=row.get("volume_breakdown")
+        if model=="v6":
+            expected=V6_CHART_WEIGHTS[strategy]
+            leaf={"chart_trend":ch.get("trend"),"chart_pattern":ch.get("pattern"),"chart_rsi":ch.get("momentum"),
+                  "chart_volume_growth":bd.get("screen_volume_ratio"),"chart_turnover":bd.get("liquidity_turnover")} if isinstance(ch,dict) and isinstance(bd,dict) else {}
+            volume_ok=(isinstance(ch,dict) and valid(ch.get("volume_liquidity"),expected["volume_liquidity"])
+                       and len(leaf)==5 and all(valid(leaf[k],weights[k]) for k in ("chart_volume_growth","chart_turnover"))
+                       and math.isclose(leaf["chart_volume_growth"]+leaf["chart_turnover"],ch["volume_liquidity"],abs_tol=1e-8))
+        else:
+            t,p,r=V5_CHART_WEIGHTS[strategy];expected=dict(trend=t,pattern=p,momentum=r)
+            leaf={"chart_trend":ch.get("trend"),"chart_pattern":ch.get("pattern"),"chart_rsi":ch.get("momentum")} if isinstance(ch,dict) else {}
+            volume_ok=True
+        if (cw==expected and volume_ok and set(leaf)==set(weights)-set(root)
+            and all(valid(v,weights[k]) for k,v in leaf.items())
+            and math.isclose(sum(leaf.values()),parts["chart"],abs_tol=1e-8)
+            and row.get("chart_score")==parts["chart"]):
+            values.update(leaf)
+        else:
+            errors.append("invalid_chart_breakdown")
+    return values,errors
+
+
+def component_band(value,maximum):
+    return "low" if value<maximum*.5 else "middle" if value<maximum*.75 else "high"
+
+
+def component_return(row,target,opportunity=False):
+    e=row.get("outcomes",{}).get(target,{})
+    if e.get("state") in ("target","stop","mark") and isinstance(e.get("return_pct"),(int,float)) and math.isfinite(e["return_pct"]):
+        return e["return_pct"]
+    if opportunity and e.get("state") in ("unfilled","gap_below_stop"):
+        return 0
+    return None
+
+
+def component_association(pairs):
+    """Pairwise-complete Pearson, descriptive only; enough observations
+    AND realized session diversity, no coefficient for constant inputs."""
+    n=len(pairs);sessions=len({d for d,_,_ in pairs})
+    result=dict(n=n,sessions=sessions,r=None,status="insufficient_sample")
+    if n<COMPONENT_MIN_OBSERVATIONS or sessions<COMPONENT_MIN_SESSIONS:
+        return result
+    a=[x for _,x,_ in pairs];b=[y for _,_,y in pairs]
+    if len(set(a))<2 or len(set(b))<2:
+        result["status"]="constant_input";return result
+    result.update(r=round(statistics.correlation(a,b),4),status="descriptive_only")
+    return result
+
+
+def component_target(records,target):
+    """Score band statistics on actual eligible or explicitly reference-only
+    paper orders. The two scopes are never merged."""
+    rows=[r for _,r,_ in records]
+    stat=strategy_stats(rows,target)
+    days={day for day,r,_ in records if component_return(r,target) is not None}
+    opp=[component_return(r,target,True) for r in rows]
+    use=[x for x in opp if x is not None]
+    return dict(orders=len(rows),assessed=stat["assessed"],filled=stat["filled"],resolved=stat["resolved"],
+        resolved_sessions=len(days),fill_pct=stat["fill_pct"],win_pct=stat["win_pct"],
+        expectancy_pct=stat["expectancy_pct"],mean_r_multiple=stat["mean_r_multiple"],
+        opportunity_assessed=len(use),opportunity_unknown=len(opp)-len(use),
+        opportunity_expectancy_pct=round(statistics.mean(use),4) if use else None,
+        ambiguous=stat["ambiguous"],missing=stat["missing"],unfilled=stat["unfilled"],cancelled=stat["gap_below_stop"],
+        comparison_ready=stat["resolved"]>=COMPONENT_MIN_OBSERVATIONS and len(days)>=COMPONENT_MIN_SESSIONS)
+
+
+def component_item(records,key,maximum):
+    known=[(day,r,v[key]) for day,r,v in records if v[key] is not None]
+    bands={}
+    for b in COMPONENT_BANDS:
+        members=[(day,r,value) for day,r,value in known if component_band(value,maximum)==b]
+        bands[b]=dict(n=len(members),**{t:component_target(members,t) for t in STRATEGY_TARGETS})
+    association={};contrasts={}
+    for t in STRATEGY_TARGETS:
+        assoc={}
+        for opportunity in (False,True):
+            pairs=[(d,val/maximum,x) for d,r,val in known
+                   if (x:=component_return(r,t,opportunity)) is not None]
+            assoc["opportunity_return" if opportunity else "resolved_return"]=component_association(pairs)
+        association[t]=assoc
+        high=bands["high"][t];low=bands["low"][t]
+        contrasts[t]={k:round(high[k]-low[k],4) if high["comparison_ready"] and low["comparison_ready"]
+                     and high[k] is not None and low[k] is not None else None
+                     for k in ("win_pct","expectancy_pct","opportunity_expectancy_pct")}
+    return dict(max_points=maximum,known=len(known),missing=len(records)-len(known),
+        bands=bands,association=association,high_minus_low=contrasts)
+
+
+def component_overlap(records,weights):
+    """Only peer score pairs, not the chart total vs its constituents.
+    Preserve pairwise sample size; missing credit never acts like zero."""
+    main=[k for k in weights if not k.startswith("chart_")]
+    leaves=[k for k in weights if k.startswith("chart_")]
+    pairs=list(combinations(main,2))
+    if leaves:
+        pairs+=list(combinations(leaves,2))+[(a,b) for a in leaves for b in main if b!="chart"]
+    return [dict(a=a,b=b,**component_association([(d,v[a]/weights[a],v[b]/weights[b])
+              for d,_,v in records if v[a] is not None and v[b] is not None])) for a,b in pairs]
+
+
+def component_performance(as_of):
+    records,files,future=validated_strategy_records(as_of)
+    grouped=defaultdict(list);invalid=defaultdict(lambda:defaultdict(int));excluded=0
+    for day,n,row,band in records:
+        model=row["model"];strategy=row["strategy"]
+        if row["eligible"]:
+            scopes=[("independent_eligible",strategy)]
+            if row["selected"]:
+                scopes.append(("selected_eligible",None))
+        elif band=="unranked" and row["reference"] and row["decision"]=="watch":
+            scopes=[("independent_watch_reference",strategy)]
+        else:
+            excluded+=1;continue
+        values,errors=component_values(row)
+        for scope,s in scopes:
+            k=(model,n,scope,s)
+            for err in errors:
+                invalid[k][err]+=1
+            # Broken root contract: no score is admitted. Broken leaf only:
+            # keep validated main scores, leave leaf scores missing.
+            grouped[k].append((day,row,values))
+    groups=[]
+    for model in STRATEGY_MODELS:
+        for n in HORIZONS:
+            scopes=[("selected_eligible",None)]+[(c,s) for c in ("independent_eligible","independent_watch_reference") for s in SCREEN_RULES]
+            for scope,strategy in scopes:
+                k=(model,n,scope,strategy);recs=grouped[k]
+                weights=component_weights(model,strategy)
+                groups.append(dict(model=model,sessions=n,scope=scope,strategy=strategy,orders=len(recs),
+                    observed_sessions=len({d for d,_,_ in recs}),invalid_score_records=dict(invalid[k]),
+                    items={item:component_item(recs,item,m) for item,m in weights.items()},
+                    score_overlap=component_overlap(recs,weights)))
+    return dict(review_count=files,future_reviews_excluded=future,excluded_nonreference_rows=excluded,
+        score_bands=dict(low="0 <= fraction < .50",middle=".50 <= fraction < .75",high=".75 <= fraction <= 1"),
+        min_observations=COMPONENT_MIN_OBSERVATIONS,min_sessions=COMPONENT_MIN_SESSIONS,
+        sample_policy="descriptive_only_conditional_selection_no_causal_or_weight_updates",
+        scope_note="selected eligible one stock per day/model; independent alternatives overlap; incomplete watch reference not buy",
+        overlap_policy="pairwise_complete_Pearson_excludes_chart_parent_child; correlation_not_proof_of_duplicate_signal",
+        costs="gross_before_fees_taxes_slippage",groups=groups)
+
+
+def write_component_performance(day,now):
+    """Keep JSON shards small enough for ordinary private GitHub reads."""
+    report=component_performance(day);groups=report.pop("groups")
+    head=dict(as_of=day,generated_at=now.isoformat(),model=COMPONENT_REVIEW_MODEL,
+        official_publication_allowed=False,evaluation_status="paper_trial",
+        source_ref=os.getenv("SOURCE_REF"),horizons=list(HORIZONS),targets=list(STRATEGY_TARGETS))
+    shards=[]
+    for model in STRATEGY_MODELS:
+        for n in HORIZONS:
+            selected=[g for g in groups if g["model"]==model and g["sessions"]==n]
+            name=f"component_performance_{model}_{n}d_latest.json"
+            write(BOOK/name,dict(head,score_model=model,sessions=n,groups=selected))
+            shards.append(dict(score_model=model,sessions=n,path=f"output/evaluation/{name}",
+                group_count=len(selected),eligible_orders=selected[0]["orders"],
+                reference_orders_by_strategy={g["strategy"]:g["orders"] for g in selected
+                    if g["scope"]=="independent_watch_reference"}))
+    write(BOOK/"component_performance_latest.json",dict(head,**report,
+        group_count=len(groups),reports=shards))
 
 
 def outcome(plan, series, target):
@@ -987,6 +1197,7 @@ def execute(day, now, mode, verified):
         model=RANK_REVIEW_MODEL,official_publication_allowed=False,evaluation_status="paper_trial",
         horizons=list(HORIZONS),targets=list(STRATEGY_TARGETS),
         costs="gross_before_fees_taxes_slippage",**rank_performance(day)))
+    write_component_performance(day,now)
     print("Phase one:",day,"ETF official",current,"trial",len(rows),"snapshot",planned.exists())
 
 
