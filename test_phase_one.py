@@ -58,7 +58,7 @@ class Simulation(unittest.TestCase):
                     p.write(p.ROOT/"sector_breadth_latest.json",dict(base_date=day,results=[],method="n/a"))
                     row=dict(code="1234",name="test",primary_strategy="25MA_pullback",base_date=day,
                         metrics=dict(code="1234",base_date=day,sector17="銀行",ma25=100,ma5=101,
-                        close=103,low=97,previous_low=96,high20=110),
+                        close=103,low=97,previous_low=96,high20=110,low20=95),
                         final_evaluation=dict(score_breakdown=dict(strategy_fit=30,technical=12,volume_supply=5,
                             sector=None),multi_strategy_bonus=0,final_score=47,max_score=60,safety={}))
                     p.write(p.ROOT/"strategy_hits_provisional_latest.json",dict(base_date=day,
@@ -78,6 +78,11 @@ class Simulation(unittest.TestCase):
                     simulate(i,"19","evening")
                 self.assertEqual(len(list((p.BOOK/"reviews").glob("2026-12-21-*.json"))),3)
                 self.assertTrue(p.read(p.BOOK/"summary.json")["groups"])
+                v2 = p.read(p.BOOK/"optimizer_v2_latest.json")
+                self.assertFalse(v2["official_publication_allowed"])
+                self.assertEqual(v2["unique_stock_count"],1)
+                self.assertTrue(p.read(p.BOOK/"optimizer_v2_summary.json")["comparison"])
+                self.assertIn("optimized_plan",p.read(saved)["rows"][0])
             finally:
                 os.chdir(cwd)
 

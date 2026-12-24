@@ -1,0 +1,126 @@
+import copy
+import unittest
+from order_optimizer import *
+
+def sample():
+    # Synthetic levels: baseline stop 98, confirmed lower band 94–98.
+    return dict(code="1234",primary_strategy="25MA_pullback",
+        metrics=dict(close=102,ma25=100,ma5=101,previous_low=99,low=99,
+            low20=92,high20=113,high52=120,
+            daily_volume_profile=dict(method="daily_typical_price_estimate",window_sessions=20,
+                band_width=4,bands=[
+                    dict(lower=90,upper=94,sessions=3,volume=3),
+                    dict(lower=94,upper=98,sessions=8,volume=10),
+                    dict(lower=98,upper=102,sessions=5,volume=5),
+                    dict(lower=106,upper=110,sessions=4,volume=4)])),
+        trend_summary=dict(stock_ma25_direction="up",sector_ma25_direction="up",sector_direction_status="verified"),
+        final_evaluation=dict(safety={},multi_strategy_bonus=0,
+            score_breakdown=dict(strategy_fit=35,sector=25,technical=15,market=15,volume_supply=10)))
+
+class OrderOptimizer(unittest.TestCase):
+    def test_anchor_not_atr_generated(self):
+        row=sample()
+        # Remove overhead peak so high20 caps the first target. A 7-yen stop
+        # under the 94–98 band clears ATR and RR.
+        m=row["metrics"]
+        m["daily_volume_profile"]["bands"][-1]["volume"]=1
+        # Last isolated band is itself a peak; use a confirmed pivot below basis
+        # instead and make the profile absent. The stop remains anchored.
+        m.pop("daily_volume_profile")
+        p=plan_v2(row,5,{"lows":[94],"highs":[]})
+        self.assertEqual(p["order"],"paper")
+        self.assertEqual((p["buy"],p["stop"]),(100,93))
+        self.assertEqual(p["stop_anchor"],94)
+        self.assertGreaterEqual(p["rr1"],1.5)
+        self.assertGreaterEqual(p["atr_ratio"],1)
+        self.assertLessEqual(p["atr_ratio"],1.5)
+        self.assertEqual(p["order_fit"],15)
+
+    def test_first_resistance_not_skipped(self):
+        p=plan_v2(sample(),5,{"lows":[],"highs":[100.5]})
+        self.assertLessEqual(p["target1"],100)
+        self.assertEqual(p["order"],"skip")
+
+    def test_hard_original_basis_and_negation(self):
+        for flag in ("basis","negated"):
+            row=sample()
+            if flag=="basis": row["metrics"]["ma25"]=row["metrics"]["close"]
+            else: row["final_evaluation"]["safety"]["strategy_negated"]=True
+            p=plan_v2(row,5,{"lows":[94],"highs":[]})
+            self.assertEqual(p["order"],"skip")
+            self.assertNotIn("buy",p)
+            self.assertEqual(p["order_fit"],0)
+
+    def test_missing_atr_is_not_zero(self):
+        p=plan_v2(sample(),None)
+        self.assertIsNone(p["order_fit"])
+        self.assertIsNone(score_v2(sample(),p)["rank"])
+        self.assertIn("order_fit",score_v2(sample(),p)["missing_components"])
+
+    def test_atr_stages(self):
+        self.assertEqual([atr_points(x) for x in (.49,.5,.749,.75,.99,1)], [0,1,1,3,3,5])
+
+    def test_score_caps_and_missing(self):
+        row=sample()
+        p=plan_v2(row,5,{"lows":[94],"highs":[100.5]})
+        self.assertEqual(score_v2(row,p)["rank"],"C")
+        row["metrics"].pop("daily_volume_profile")
+        p=plan_v2(row,8,{"lows":[94],"highs":[]})
+        self.assertEqual(p["order"],"paper")
+        self.assertEqual(score_v2(row,p)["rank"],"A")
+        p=plan_v2(row,5,{"lows":[94],"highs":[]})
+        self.assertEqual(score_v2(row,p)["rank"],"S")
+        row["trend_summary"].update(stock_ma25_direction="down",sector_ma25_direction="down")
+        self.assertEqual(score_v2(row,p)["rank"],"C")
+        row["trend_summary"]["sector_ma25_direction"]=None
+        self.assertIsNone(score_v2(row,p)["rank"])
+        row["final_evaluation"]["score_breakdown"]["market"]=None
+        r=score_v2(row,p)
+        self.assertIsNone(r["rank"])
+        self.assertEqual(r["max_score"],85)
+
+    def test_preexisting_warning_cap(self):
+        row=sample()
+        row["final_evaluation"]["safety"]["data_quality_warning"]=True
+        row["metrics"].pop("daily_volume_profile")
+        p=plan_v2(row,5,{"lows":[94],"highs":[]})
+        self.assertEqual(score_v2(row,p)["rank"],"B")
+
+    def test_forged_s_approval_rejected(self):
+        row=sample()
+        self.assertIsNone(score_v2(row,dict(order="paper",order_fit=15,atr_ratio=1))["rank"])
+        row["metrics"].pop("daily_volume_profile")
+        p=plan_v2(row,5,{"lows":[94],"highs":[]})
+        p["stop"]=p["buy"]-1
+        self.assertIsNone(score_v2(row,p)["rank"])
+
+    def test_no_artificial_target_or_stop(self):
+        row=sample()
+        row["metrics"].pop("daily_volume_profile")
+        row["metrics"]["low20"]=50
+        p=plan_v2(row,10)
+        self.assertEqual(p["order"],"skip")
+        if "stop" in p:
+            self.assertEqual(p["stop"],98)
+            self.assertLessEqual(p["target1"],113)
+
+    def test_no_mutation(self):
+        r=sample(); saved=copy.deepcopy(r)
+        plan_v2(r,5)
+        self.assertEqual(r,saved)
+
+    def test_pivot_only_confirmed(self):
+        w=[[100,101,99,100,1] for _ in range(20)]
+        w[5]=[100,112,89,100,1]
+        w[-1]=[100,120,80,100,1]
+        levels=confirmed_pivots(w,4)
+        self.assertEqual(levels,{"lows":[89],"highs":[112]})
+        self.assertEqual(confirmed_pivots(w[:-1],4),{"lows":[],"highs":[]})
+
+    def test_profile_invalid_coverage(self):
+        p=sample()["metrics"]["daily_volume_profile"]
+        p["bands"][0]["sessions"]=2
+        self.assertEqual(profile_peaks(p),[])
+
+if __name__=="__main__":
+    unittest.main()

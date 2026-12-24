@@ -8,6 +8,8 @@ import math
 import os
 import statistics
 
+from order_optimizer import MODEL as OPTIMIZER_MODEL, confirmed_pivots, plan_v2, score_v2
+
 ROOT = Path("output")
 BOOK = ROOT / "evaluation"
 JST = ZoneInfo("Asia/Tokyo")
@@ -39,7 +41,7 @@ def capture(universe, metrics, prices, day, normalize):
     for p in (BOOK / "plans").glob("*.json"):
         if sessions[0] <= p.stem <= day:
             pending.update(x["code"] for x in read(p)["rows"])
-    bars, atr = {}, {}
+    bars, atr, pivots = {}, {}, {}
     for ticker, frame in prices.items():
         code = ticker.removesuffix(".T")
         if frame is None or frame.empty:
@@ -60,8 +62,9 @@ def capture(universe, metrics, prices, day, normalize):
         if len(window) == 15 and all(window):
             atr[code] = sum(max(b[1], a[3])-min(b[2], a[3])
                             for a, b in zip(window, window[1:])) / 14
+            pivots[code] = confirmed_pivots([data.get(k) for k in sessions[pos-19:pos+1]], atr[code])
     write(Path(".phase_inputs.json"), dict(base_date=day, sessions=sessions,
-                                          bars=bars, atr=atr, universe=len(universe)))
+                                          bars=bars, atr=atr, pivots=pivots, universe=len(universe)))
 
 
 def floor_tick(x):
@@ -137,7 +140,7 @@ def shadow(breadth):
     return groups
 
 
-def make_rows(ranking, breadth, atr, prior=()):
+def make_rows(ranking, breadth, atr, prior=(), pivots=None):
     if (ranking["base_date"] != breadth["base_date"] or
             len(ranking["results"]) != ranking["unique_stock_count"] or
             len(set(x["code"] for x in ranking["results"])) != len(ranking["results"])):
@@ -173,6 +176,8 @@ def make_rows(ranking, breadth, atr, prior=()):
             order = plan(row, atr.get(code))
         except (TypeError, ValueError, KeyError):
             order = {"order":"skip","reason":"invalid_price_inputs"}
+        optimized = plan_v2(row, atr.get(code), (pivots or {}).get(code))
+        evaluation = score_v2(row, optimized)
         result.append(dict(code=code, name=row["name"], strategy=row["primary_strategy"],
             close=m["close"], sector=m["sector17"], score=f["final_score"], max_score=f["max_score"],
             rank=f.get("final_rank"), breakdown=b, multiple=f["multi_strategy_bonus"],
@@ -181,7 +186,8 @@ def make_rows(ranking, breadth, atr, prior=()):
             trial_source="blend" if dual is not None else "etf" if etf is not None else
                          "breadth" if sector is not None else "unavailable",
             market_internal=row.get("market_evaluation",{}).get("market_internal"),
-            credit_ratio=None, plan=order))
+            credit_ratio=None, plan=order, trend_summary=row.get("trend_summary"),
+            optimized_plan=optimized, optimized_evaluation=evaluation))
     return result
 
 
@@ -239,6 +245,13 @@ def review(snapshot, bars, days):
                     line[name] = outcome(p, series, name)
             else:
                 line["state"] = "no_price"
+        opt = x.get("optimized_plan")
+        if isinstance(opt,dict) and opt.get("model")==OPTIMIZER_MODEL:
+            line["optimized_order"]=opt["order"]
+            if opt["order"]=="paper":
+                line["optimized_outcomes"] = {name:(outcome(opt, [hist.get(d) for d in days], name)
+                    if base and abs(base[3]-x["close"])<=.001 else {"state":"missing"})
+                    for name in ("target1","target2")}
         rows.append(line)
     return rows
 
@@ -287,6 +300,28 @@ def aggregate():
             for (n,order,group),items in sorted(groups.items())]
 
 
+def optimizer_aggregate():
+    """Compare actual simulated-order subsets on common frozen v2 snapshots.
+    Earlier v1-only plans are deliberately excluded (no hindsight reconstruction).
+    """
+    groups = defaultdict(list)
+    for file in sorted((BOOK/"reviews").glob("*.json")):
+        data=read(file)
+        for row in data["rows"]:
+            if "optimized_order" in row:
+                groups[data["sessions"]].append(row)
+    result=[]
+    for horizon, rows in sorted(groups.items()):
+        old=[r for r in rows if r["order"]=="paper"]
+        new=[dict({k:v for k,v in r.items() if k not in ("target1","target2")},**{
+            k:r.get("optimized_outcomes",{}).get(k,{"state":"missing"}) for k in ("target1","target2")})
+            for r in rows if r["optimized_order"]=="paper"]
+        result.append(dict(sessions=horizon,common_candidates=len(rows),
+            baseline=dict(eligible=len(old),**{k:summarize(old,k) for k in ("target1","target2")}),
+            optimized=dict(eligible=len(new),**{k:summarize(new,k) for k in ("target1","target2")})))
+    return result
+
+
 def execute(day, now, mode, verified):
     inputs = read(Path(".phase_inputs.json"))
     sessions = inputs["sessions"]
@@ -310,7 +345,7 @@ def execute(day, now, mode, verified):
             break
         prior.append(set(read(history)))
     breadth = read(ROOT/"sector_breadth_latest.json")
-    rows = make_rows(ranking, breadth, inputs["atr"], prior)
+    rows = make_rows(ranking, breadth, inputs["atr"], prior, inputs.get("pivots"))
     write(BOOK/"hits"/(day+".json"), [x["code"] for x in rows])
     ranked = sorted(rows,key=lambda x: -(x["trial85"] if x["trial85"] is not None else -1))
     trial = dict(base_date=day,generated_at=now.isoformat(),official_publication_allowed=False,
@@ -318,6 +353,16 @@ def execute(day, now, mode, verified):
                  official85_available=current, fresh_etf_verified=verified and not Path(".phase_cached").exists(), cached_etf=Path(".phase_cached").exists(),
                  results=ranked, unique_stock_count=len(rows))
     write(BOOK/"trial_latest.json",trial)
+    # Independent shadow results; never update official ranking or score fields.
+    optimizer_rows=sorted(rows,key=lambda r:(r["optimized_evaluation"]["max_score"],
+                          r["optimized_evaluation"]["score"]),reverse=True)
+    write(BOOK/"optimizer_v2_latest.json",dict(base_date=day,generated_at=now.isoformat(),
+        model=OPTIMIZER_MODEL, official_publication_allowed=False, evaluation_status="paper_trial",
+        source_ref=os.getenv("SOURCE_REF"), source_ranking_status=ranking["publication_status"],
+        market_adjustment="not_applied", unique_stock_count=len(rows),
+        original_eligible=sum(r["plan"]["order"]=="paper" for r in rows),
+        optimized_eligible=sum(r["optimized_plan"]["order"]=="paper" for r in rows),
+        results=optimizer_rows))
     # A pre-open morning snapshot supersedes the previous evening's fallback.
     # Never reconstruct a plan from an already-open session.
     strategy_day = sessions[idx+1]
@@ -359,12 +404,16 @@ def execute(day, now, mode, verified):
     write(BOOK/"summary.json",dict(as_of=day, generated_at=now.isoformat(), groups=aggregate(),
           horizons=list(HORIZONS), plan_count=len(list((BOOK/"plans").glob("*.json"))),
           review_count=len(list((BOOK/"reviews").glob("*.json")))))
+    write(BOOK/"optimizer_v2_summary.json",dict(as_of=day,generated_at=now.isoformat(),
+        model=OPTIMIZER_MODEL,official_publication_allowed=False,horizons=list(HORIZONS),
+        comparison=optimizer_aggregate()))
     print("Phase one:",day,"ETF official",current,"trial",len(rows),"snapshot",planned.exists())
 
 
 def missing(row):
-    return row.get("forward_pct") is None or any(row.get(k,{}).get("state")=="missing"
+    return (row.get("forward_pct") is None or any(row.get(k,{}).get("state")=="missing"
                                                  for k in ("target1","target2"))
+            or any(x.get("state")=="missing" for x in row.get("optimized_outcomes",{}).values()))
 
 
 def check_official(ranking):
