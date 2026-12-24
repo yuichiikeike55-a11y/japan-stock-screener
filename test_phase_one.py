@@ -99,6 +99,13 @@ class Simulation(unittest.TestCase):
                 self.assertTrue(p.read(p.BOOK/"optimizer_v4_summary.json")["comparison"])
                 self.assertIn("v4_evaluation",p.read(saved)["v3_rows"][0])
                 self.assertNotIn("v4_evaluation",v3["results"][0])
+                v5=p.read(p.BOOK/"optimizer_v5_latest.json")
+                self.assertEqual(v5["unique_stock_count"],1)
+                self.assertEqual(v5["entry_eligible"],0)
+                self.assertFalse(v5["official_publication_allowed"])
+                self.assertIn("v5_result",p.read(saved)["v3_rows"][0])
+                self.assertNotIn("v5_result",v3["results"][0])
+                self.assertTrue(p.read(p.BOOK/"optimizer_v5_summary.json")["comparison"])
             finally:
                 os.chdir(cwd)
 
@@ -134,7 +141,8 @@ class Simulation(unittest.TestCase):
         nodes=[node for node in source.body if
                (isinstance(node,ast.FunctionDef) and node.name=="apply_screen") or
                (isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id in names for t in node.targets))]
-        ns={"pd":pd,"np":np};exec(compile(ast.Module(body=nodes,type_ignores=[]),"screener.py","exec"),ns)
+        from order_optimizer import screen_frame
+        ns={"pd":pd,"np":np,"screen_frame":screen_frame};exec(compile(ast.Module(body=nodes,type_ignores=[]),"screener.py","exec"),ns)
         df=pd.DataFrame([dict(code=str(i),close=2000,high52_gap_pct=-5,avg_turnover_5d=2e9+i,
                               volume_ratio_20d=1.5,ma5_gap_pct=1,ma25_gap_pct=1) for i in range(15)])
         df.loc[0,"volume_ratio_20d"]=0.2
