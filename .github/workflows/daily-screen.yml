@@ -653,6 +653,25 @@ jobs:
                       assert result["resolved"] <= result["filled"] <= result["assessed"] <= result["candidates"]
                       if not result["resolved"]:
                           assert result["win_pct"] is None
+          ranks = json.loads(Path("output/evaluation/rank_performance_latest.json").read_text())
+          assert ranks["official_publication_allowed"] is False and ranks["as_of"] == trial["base_date"]
+          assert len(ranks["groups"]) == 30
+          for item in ranks["groups"]:
+              assert set(item["bands"]) == {"S","A","B","C","D","E","unranked"}
+              for rank, band in item["bands"].items():
+                  assert band["orders"] <= band["candidates"]
+                  if rank not in ("S","A","B"):
+                      assert band["orders"] == 0
+                  else:
+                      assert band["orders"] == band["candidates"]
+                  for target in ("target1","target2"):
+                      stats = band[target]
+                      assert stats["candidates"] == band["orders"]
+                      assert stats["opportunity_assessed"] + stats["opportunity_unknown"] == band["orders"]
+                      assert stats["resolved"] <= stats["filled"] <= stats["assessed"] <= band["orders"]
+                      if not stats["resolved"]:
+                          assert stats["win_pct"] is None
+          print("[RANK PERFORMANCE VERIFIED]", ranks["review_count"], "review files")
           print("[PAPER LEDGER VALIDATED WITHOUT PUSH]", trial["base_date"], trial["unique_stock_count"])
           print("[V6 VERIFIED]", "base_date", v6["base_date"], "candidates", v6["unique_stock_count"],
                 "credit_evaluated", v6["credit_evaluated_count"], "complete", v6["complete_evaluations"],
@@ -668,6 +687,7 @@ jobs:
             output/evaluation/optimizer_v5_latest.json
             output/evaluation/optimizer_v6_latest.json
             output/evaluation/strategy_performance_latest.json
+            output/evaluation/rank_performance_latest.json
           if-no-files-found: error
           retention-days: 7
 
