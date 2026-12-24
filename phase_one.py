@@ -48,6 +48,16 @@ def capture(universe, metrics, prices, day, normalize):
         if sessions[0] <= p.stem <= day:
             snap = read(p)
             pending.update(x["code"] for x in snap["rows"] + snap.get("v3_rows", []))
+    # Research-only plans are captured with the same authorized price feed.
+    # Gate review validates the complete frozen source and base close later.
+    for p in Path("research/order_gate/plans").glob("*.json"):
+        if sessions[0] <= p.stem <= day:
+            try:
+                snap=read(p)
+                if snap.get("model")=="frozen_order_gate_research_v1" and snap.get("official_publication_allowed") is False:
+                    pending.update(x["code"] for x in snap["rows"])
+            except (OSError,ValueError,KeyError,TypeError):
+                print("Research plan unavailable:",p.name)
     bars, atr, pivots, windows = {}, {}, {}, {}
     for ticker, frame in prices.items():
         code = ticker.removesuffix(".T")
