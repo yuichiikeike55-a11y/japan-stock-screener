@@ -122,5 +122,84 @@ class OrderOptimizer(unittest.TestCase):
         p["bands"][0]["sessions"]=2
         self.assertEqual(profile_peaks(p),[])
 
+
+class V3Optimizer(unittest.TestCase):
+    @staticmethod
+    def fixture():
+        # Completed synthetic candles; two separated supports and overhead highs.
+        w=[[100,104,98,102,1000] for _ in range(20)]
+        w[4]=[100,104,94,102,1000]
+        w[8]=[103,114,102,104,1000]
+        w[13]=[101,108,95,103,1000]
+        w[16]=[103,109,101,104,1000]
+        w[18]=[103,105,99,104,1000]
+        w[19]=[104,106,100,105,1000]
+        r=sample()
+        r["metrics"].pop("daily_volume_profile")
+        r["metrics"].update(close=105,low=100,previous_low=99,low20=94,high20=114,
+                            ma25=100,ma5=103,high52=125)
+        atr=sum(max(b[1],a[3])-min(b[2],a[3]) for a,b in zip(w[-15:],w[-14:]))/14
+        return r,w,atr
+
+    def test_missing_and_misaligned_dates_fail_closed(self):
+        r,w,a=self.fixture()
+        self.assertIsNone(plan_v3(r,a,w[:-1])["order_fit"])
+        changed=copy.deepcopy(w);changed[-1][3]+=1
+        self.assertEqual(plan_v3(r,a,changed)["reason"],"unconfirmed_aligned_daily_window")
+        self.assertEqual(plan_v3(r,a+1,w)["reason"],"unconfirmed_aligned_daily_window")
+
+    def test_expanded_search_preserves_risk_constraints_and_anchors(self):
+        r,w,a=self.fixture()
+        p=plan_v3(r,a,w)
+        self.assertGreater(p["candidate_count"],0)
+        self.assertFalse(p["official_publication_allowed"])
+        if "buy" in p:
+            self.assertLess(p["stop"],p["stop_anchor"])
+            self.assertLess(p["stop"],p["buy"])
+            self.assertLess(p["buy"],r["metrics"]["close"])
+            self.assertLessEqual(p["buy"],p["basis"])
+            self.assertLessEqual(p["atr_ratio"],MAX_ATR)
+            self.assertEqual(p["order"]=="paper",p["atr_ratio"]>=MIN_ATR and p["rr1"]>=MIN_RR)
+            self.assertTrue(all(x["strength"]=="weak" and x["reclaimed"] for x in p["reclaimed_weak_resistances"]))
+            self.assertTrue(all(not x["blocking"] or x["level"]<=p["buy"] or
+                                below(x["level"])>=p["target1"] for x in p["resistance_evidence"]))
+        self.assertEqual(p,plan_v3(r,a,w))
+        self.assertEqual(score_v3(r,p)["model"],V3_MODEL)
+
+    def test_no_bypass_of_unreclaimed_or_strong_pivots(self):
+        w=[[100,101,99,100,100] for _ in range(20)]
+        w[5]=[100,102,99,100,100]
+        w[10]=[100,107,99,100,100]
+        r=resistance_map(w,4,[])
+        self.assertTrue(any(x["level"]==107 and x["strength"]=="strong" and x["blocking"] for x in r))
+        self.assertTrue(any(x["level"]==102 and x["blocking"] for x in r))
+        # Weak, non-prominent once-tested band reclaimed by two closes.
+        w[-2]=[103,104,102,103,100]
+        w[-1]=[103,104,102,103,100]
+        q=resistance_map(w,4,[(102,103)])
+        self.assertTrue(any(x["level"]==102 and x["strength"]=="weak" and x["reclaimed"] for x in q))
+        self.assertTrue(any(x["level"]==107 and x["blocking"] for x in q))
+
+    def test_breakout_basis_above_close_searches_retest_only(self):
+        r,w,a=self.fixture()
+        r["primary_strategy"]="initial_breakout_pullback"
+        r["metrics"]["ma5"]=106
+        self.assertEqual(plan_v2(r,a)["reason"],"basis_at_or_above_close")
+        p=plan_v3(r,a,w)
+        self.assertNotEqual(p["reason"],"basis_at_or_above_close")
+        if "buy" in p:
+            self.assertLess(p["buy"],105)
+            self.assertGreaterEqual(p["buy"],r["metrics"]["ma25"])
+        r["final_evaluation"]["safety"]["strategy_negated"]=True
+        self.assertEqual(plan_v3(r,a,w)["reason"],"strategy_negated")
+
+    def test_no_S_without_eligible_order_and_verified_trend(self):
+        r,w,a=self.fixture()
+        p=plan_v3(r,a,w[:-1])
+        self.assertIsNone(score_v3(r,p)["rank"])
+        p=plan_v3(r,a,w)
+        r["trend_summary"].update(stock_ma25_direction="down",sector_ma25_direction="down")
+        self.assertIn(score_v3(r,p)["rank"],(None,"C","D","E"))
+
 if __name__=="__main__":
     unittest.main()
