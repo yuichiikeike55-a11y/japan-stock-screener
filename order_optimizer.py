@@ -875,3 +875,235 @@ def evaluate_v5_strategies(row,atr,window,market_score=None):
         best=dict(strategy=row["primary_strategy"],plan=plan,evaluation=score_v5(candidate,plan,window,atr,market_score))
     return dict(**best,matched_strategies=[x["strategy"] for x in contracts if x["matched"]],
                 screen_contracts=contracts,alternatives=alternatives)
+
+
+# v6: one ownership for actual traded volume/liquidity (strategy fit);
+# credit balances get a separate five-point block. Formal scores stay intact.
+V6_MODEL="strategy_volume_credit_v6"
+V6_WEIGHTS={"chart":30,"sector":25,"market":10,"credit":5,"order_fit":30}
+V6_CHART_WEIGHTS={
+    "25MA_pullback":dict(trend=10,pattern=12,momentum=3,volume_liquidity=5),
+    "reacceleration_pullback":dict(trend=8,pattern=12,momentum=4,volume_liquidity=6),
+    "initial_breakout_pullback":dict(trend=8,pattern=13,momentum=3,volume_liquidity=6),
+    "volume_initial_catch":dict(trend=6,pattern=10,momentum=4,volume_liquidity=10),
+}
+V6_CHART_SUBWEIGHTS={
+    "25MA_pullback":dict(trend=(7,3),pattern=(5,4,3)),
+    "reacceleration_pullback":dict(trend=(6,2),pattern=(3,3,6)),
+    "initial_breakout_pullback":dict(trend=(6,2),pattern=(4,5,4)),
+    "volume_initial_catch":dict(trend=(4,2),pattern=(4,3,3)),
+}
+V5_PATTERN_MAX={
+    "25MA_pullback":dict(ma25_reaction=6,near_ma25=5,reversal_candle=3),
+    "reacceleration_pullback":dict(prior_upswing=4,controlled_pullback=4,reacceleration=7),
+    "initial_breakout_pullback":dict(range_structure=5,breakout_confirmed=6,retest_confirmed=5),
+    "volume_initial_catch":dict(price_advance=6,close_position=5,short_range_escape=5),
+}
+V6_VOLUME_THRESHOLDS={
+    "25MA_pullback":dict(field="volume_ratio_20d",full_at=1.5,max_points=3),
+    "reacceleration_pullback":dict(field="volume_ratio_prev",full_at=1.5,max_points=4),
+    "initial_breakout_pullback":dict(field="volume_ratio_prev",full_at=1.6,max_points=4),
+    "volume_initial_catch":dict(field="volume_ratio_prev",full_at=1.5,max_points=8),
+}
+
+
+def chart_score_v6(row,window,atr,v5_chart=None):
+    """Reallocate the same 30 points; reuse only the confirmed v5 evidence.
+    Compare volume with the *same* screening field, not a different metric.
+    Turnover gets limited liquidity points, not a directional claim.
+    """
+    old=v5_chart if v5_chart is not None else chart_score_v5(row,window,atr)
+    m=row["metrics"];strategy=row["primary_strategy"]
+    if not old or not screen_match(m,strategy)["matched"] or not valid_window(row,window,atr):
+        return None
+    weights=V6_CHART_WEIGHTS[strategy];sub=V6_CHART_SUBWEIGHTS[strategy]
+    old_slope={"25MA_pullback":8,"reacceleration_pullback":7,
+               "initial_breakout_pullback":7,"volume_initial_catch":5}[strategy]
+    tw,pw,rw=V5_CHART_WEIGHTS[strategy]
+    ts=old["trend_breakdown"]
+    trend_parts={"ma25_direction":ts["ma25_direction"]*sub["trend"][0]/old_slope,
+                 "ma25_above_ma75":ts["ma25_above_ma75"]*sub["trend"][1]/(tw-old_slope)}
+    pm=V5_PATTERN_MAX[strategy]
+    pattern_parts={k:old["pattern_breakdown"][k]*w/pm[k] for k,w in zip(pm,sub["pattern"])}
+    momentum=old["momentum"]*weights["momentum"]/rw
+    v=V6_VOLUME_THRESHOLDS[strategy];field=v["field"];value=m[field]
+    if field=="volume_ratio_20d":
+        # Historical production schema is 20 sessions AGO, not a mean.
+        prior=m.get("volume_20d_ago")
+        if not number(prior,True) or not math.isclose(m["volume"]/prior,value,rel_tol=1e-5,abs_tol=.00001):
+            return None
+    minimum,maximum=SCREEN_RULES[strategy][field]
+    if strategy=="volume_initial_catch" and value<1.2:
+        vol_points=0
+    else:
+        vol_points=v["max_points"] if value>=v["full_at"] else v["max_points"]/2
+    # Actual turnover is supplied by the source and independently reproduced
+    # from the same last five completed daily candles (close times volume).
+    turnover=m["avg_turnover_5d"]
+    reproduced=sum(b[3]*b[4] for b in window[-5:])/5
+    if not math.isclose(turnover,reproduced,rel_tol=.0001,abs_tol=1):
+        return None
+    min_turnover=SCREEN_RULES[strategy]["avg_turnover_5d"][0]
+    liquidity_points=2 if turnover>=2*min_turnover else 1
+    volume_parts={"screen_volume_ratio":vol_points,"liquidity_turnover":liquidity_points}
+    volume=sum(volume_parts.values())
+    trend=sum(trend_parts.values());pattern=sum(pattern_parts.values())
+    score=trend+pattern+momentum+volume
+    if not (0<=score<=30 and 0<=volume<=weights["volume_liquidity"]):
+        raise ValueError("v6 chart bounds")
+    return dict(old,score=score,trend=trend,pattern=pattern,momentum=momentum,
+                volume_liquidity=volume,weights=weights,trend_breakdown=trend_parts,
+                pattern_breakdown=pattern_parts,volume_breakdown=volume_parts,
+                volume_evidence=dict(field=field,value=value,screen_min=minimum,
+                    screen_max=maximum,full_at=v["full_at"],turnover_5d=turnover,
+                    turnover_min=min_turnover,turnover_full_at=2*min_turnover,
+                    note="volume_ratio_20d_means_20_sessions_ago_not_average"),
+                indicator_ownership="strategy_specific_chart_and_volume_v6")
+
+
+def unavailable_credit(reason):
+    return dict(status="unavailable",score=None,reason=reason)
+
+
+def _credit_as_of(value):
+    from datetime import datetime
+    if not isinstance(value,str):
+        raise ValueError("credit publication timestamp required")
+    dt=datetime.fromisoformat(value)
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        raise ValueError("credit publication timezone required")
+    return dt
+
+
+def authorized_credit_scores(raw,base_date,sessions,now):
+    """Input only: user-provided/licensed data expressly authorized for this
+    private use. No web scraping, no provider subscription, no raw rows saved.
+    Per-code freshness and consecutive period validation before scoring.
+    """
+    import json
+    if not raw:
+        return {}, "authorized_credit_input_not_configured"
+    try:
+        payload=json.loads(raw) if isinstance(raw,str) else raw
+        if (not isinstance(payload,dict) or payload.get("schema_version")!=1
+            or payload.get("authorized_private_use") is not True
+            or payload.get("source_kind") not in ("user_provided_authorized","personal_licensed")
+            or not isinstance(payload.get("rows"),list) or base_date not in sessions):
+            return {}, "unverified_credit_input"
+        rows=payload["rows"]
+        codes=[r.get("code") for r in rows if isinstance(r,dict)]
+        if len(codes)!=len(rows) or len(set(codes))!=len(codes):
+            return {}, "duplicate_or_invalid_credit_codes"
+        base_idx=sessions.index(base_date);result={}
+        for r in rows:
+            code=r["code"]
+            if not isinstance(code,str) or len(code)!=4 or not code.isalnum():
+                continue
+            try:
+                current,previous=r["current_date"],r["previous_date"]
+                frequency=r["frequency"]
+                if current not in sessions or previous not in sessions:
+                    raise ValueError("credit_date_not_trading_session")
+                i,j=sessions.index(current),sessions.index(previous)
+                if not 0<=base_idx-i or not j<i:
+                    raise ValueError("credit_future_or_reversed_date")
+                if frequency=="daily":
+                    if base_idx-i>2 or i-j!=1:
+                        raise ValueError("credit_daily_stale_or_nonconsecutive")
+                elif frequency=="weekly":
+                    if base_idx-i>7 or not 3<=i-j<=7:
+                        raise ValueError("credit_weekly_stale_or_nonconsecutive")
+                else:
+                    raise ValueError("credit_frequency_unknown")
+                published=_credit_as_of(r["published_at"])
+                prev_pub=_credit_as_of(r["previous_published_at"])
+                from zoneinfo import ZoneInfo
+                jst=ZoneInfo("Asia/Tokyo")
+                if (published>now or prev_pub>published or
+                    published.astimezone(jst).date().isoformat()<current or
+                    prev_pub.astimezone(jst).date().isoformat()<previous):
+                    raise ValueError("credit_publication_time_invalid")
+                buy,sell,pbuy,psell=(r[k] for k in ("buy_current","sell_current","buy_previous","sell_previous"))
+                if not all(number(x) and x>=0 and x==int(x) for x in (buy,sell,pbuy,psell)):
+                    raise ValueError("credit_invalid_share_balances")
+                # Level and changes are different risk diagnostics; credit
+                # ratio change is not an additional point or a squeeze promise.
+                if sell>0:
+                    ratio=buy/sell
+                    level=2 if ratio<=1 else 1 if ratio<=3 else 0
+                else:
+                    level=2 if buy==0 else 0  # verified no balances or buy-only imbalance
+                if pbuy>0:
+                    change=(buy-pbuy)/pbuy
+                    buy_points=2 if change<=-.1 else 1 if change<.1 else 0
+                else:
+                    buy_points=1 if buy==0 else 0
+                rapid_short_growth=(sell>0 if psell==0 else (sell-psell)/psell>=.2)
+                sell_points=0 if rapid_short_growth else 1
+                # Do not distribute raw balances, source credentials or source
+                # response. Only private derived score, period and status.
+                result[code]=dict(status="verified_authorized_input",score=level+buy_points+sell_points,
+                                  components=dict(credit_ratio_level=level,buy_balance_change=buy_points,
+                                                  no_rapid_sell_balance_growth=sell_points),
+                                  frequency=frequency,current_date=current,previous_date=previous)
+            except (KeyError,TypeError,ValueError,OverflowError):
+                result[code]=unavailable_credit("invalid_stale_or_unpublished_credit_record")
+        return result,"authorized_input_validated"
+    except (TypeError,ValueError,OverflowError):
+        return {},"invalid_credit_input"
+
+
+def score_v6(row,plan,window,atr,v5_evaluation,credit=None):
+    """Same entry/cap policy as v5. Missing credit is null, not zero,
+    and legacy volume/supply points are never carried across."""
+    credit=credit if isinstance(credit,dict) else unavailable_credit("authorized_credit_input_not_configured")
+    try:
+        chart=chart_score_v6(row,window,atr,v5_evaluation.get("chart_breakdown"))
+        old=v5_evaluation["components"]
+        parts={k:old.get(k) for k in ("sector","market","order_fit")}
+        parts["chart"]=chart["score"] if chart else None
+        c=credit.get("score")
+        parts["credit"]=c if credit.get("status")=="verified_authorized_input" and number(c) and 0<=c<=5 else None
+        parts={k:parts.get(k) for k in V6_WEIGHTS}
+        missing=[k for k,v in parts.items() if v is None]
+        maximum=sum(V6_WEIGHTS[k] for k,v in parts.items() if v is not None)
+        raw=round(sum(v for v in parts.values() if v is not None),1) if maximum else None
+        reasons=list(v5_evaluation.get("cap_reasons",[]))
+        cap=v5_evaluation.get("score_cap")
+        contract=v5_evaluation.get("screen_contract",{})
+        directions="trend_unconfirmed" not in reasons
+        complete=not missing and directions and contract.get("matched") is True and cap is not None
+        final=min(raw,cap) if complete else None
+        rank=next(l for cutoff,l in zip((90,80,70,60,50,0),LABELS) if final>=cutoff) if complete else None
+        eligible=(complete and chart["entry_confirmed"] and plan.get("order")=="paper" and rank in ("S","A","B"))
+        decision="eligible" if eligible else "watch" if not complete and chart and chart["entry_confirmed"] and plan.get("order")=="paper" and cap is not None and cap>=70 else "skip"
+        return dict(model=V6_MODEL,score=final,raw_score=raw,max_score=maximum,components=parts,
+                    weights=V6_WEIGHTS,chart_breakdown=chart,credit_evaluation=credit,
+                    order_breakdown=v5_evaluation.get("order_breakdown"),screen_contract=contract,
+                    score_cap=cap,cap_reasons=reasons,missing_components=missing,rank=rank,
+                    entry_decision=decision,official_publication_allowed=False)
+    except (KeyError,TypeError,ValueError,OverflowError):
+        return dict(model=V6_MODEL,score=None,raw_score=None,max_score=0,components={k:None for k in V6_WEIGHTS},
+                    weights=V6_WEIGHTS,chart_breakdown=None,credit_evaluation=credit,
+                    score_cap=None,cap_reasons=["unverified_strategy_inputs"],missing_components=list(V6_WEIGHTS),
+                    rank=None,entry_decision="skip",official_publication_allowed=False)
+
+
+def evaluate_v6_strategies(row,atr,window,v5_result,credit=None):
+    alternatives=[]
+    for old in v5_result["alternatives"]:
+        candidate=dict(row,primary_strategy=old["strategy"])
+        ev=score_v6(candidate,old["plan"],window,atr,old["evaluation"],credit)
+        alternatives.append(dict(strategy=old["strategy"],plan=old["plan"],evaluation=ev))
+    if alternatives:
+        def key(x):
+            e=x["evaluation"]
+            return (e["entry_decision"]=="eligible",e["score"] is not None,e["max_score"],
+                    e["score"] if e["score"] is not None else e["raw_score"] if e["raw_score"] is not None else -1)
+        best=max(alternatives,key=key)
+    else:
+        old=v5_result
+        best=dict(strategy=old["strategy"],plan=old["plan"],
+                  evaluation=score_v6(dict(row,primary_strategy=old["strategy"]),old["plan"],window,atr,old["evaluation"],credit))
+    return dict(**best,matched_strategies=v5_result["matched_strategies"],
+                screen_contracts=v5_result["screen_contracts"],alternatives=alternatives)
