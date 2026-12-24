@@ -362,6 +362,169 @@ def v6_aggregate():
     return result
 
 
+
+STRATEGY_REVIEW_MODEL = "frozen_strategy_performance_v1"
+STRATEGY_MODELS = ("v5", "v6")
+STRATEGY_SCOPES = ("selected_eligible", "independent_eligible", "reference_confirmed")
+STRATEGY_TARGETS = ("target1", "target2")
+MIN_RESOLVED_SAMPLE = 30  # descriptive threshold, not proof of profitability
+
+
+def strategy_review(frozen, bars, days):
+    """Replay only independently matched alternatives already frozen before open.
+    Reference orders may have incomplete total scores; they are never buys.
+    One stock/session/strategy/model per cohort. Selected model is separate.
+    """
+    result=[]
+    for row in frozen.get("v3_rows", []):
+        hist=bars.get(row["code"], {})
+        base=hist.get(frozen["base_date"])
+        valid=bool(base and abs(base[3]-row["close"])<=.001)
+        series=[hist.get(d) for d in days]
+        for model in STRATEGY_MODELS:
+            prior=row.get(model+"_result")
+            if not isinstance(prior,dict):
+                continue
+            seen=set()
+            for alt in prior.get("alternatives", []):
+                strategy=alt["strategy"]
+                if strategy in seen:
+                    raise ValueError("duplicate frozen strategy alternative")
+                seen.add(strategy)
+                ev=alt["evaluation"];p=alt["plan"]
+                if strategy not in SCREEN_RULES or ev.get("screen_contract",{}).get("matched") is not True:
+                    continue
+                selected=prior.get("strategy")==strategy
+                eligible=ev.get("entry_decision")=="eligible" and ev.get("rank") in ("S","A","B")
+                # Includes watch only when the original chart and price gates
+                # passed, and no explicit denial/cap prevents B or better.
+                # Missing market/credit/sector is not a rejection or a buy.
+                ch=ev.get("chart_breakdown") or {}
+                cap=ev.get("score_cap")
+                reference=(ev.get("entry_decision") in ("watch","eligible")
+                           and ch.get("entry_confirmed") is True and p.get("order")=="paper"
+                           and isinstance(cap,(int,float)) and cap>=70
+                           and ev.get("components",{}).get("order_fit") is not None)
+                if eligible and not reference:
+                    raise ValueError("frozen eligible strategy lacks validated order")
+                entry=dict(code=row["code"],strategy=strategy,model=model,selected=selected,
+                           cohort=row["source"],eligible=eligible,reference=reference,
+                           rank=ev.get("rank"),score=ev.get("score"),max_score=ev.get("max_score"),
+                           decision=ev.get("entry_decision"),
+                           missing_components=ev.get("missing_components",[]),
+                           chart_score=ch.get("score"),chart_weights=ch.get("weights"),
+                           chart_subscores={k:ch.get(k) for k in ("trend","pattern","momentum","volume_liquidity")},
+                           volume_breakdown=ch.get("volume_breakdown"),components=ev.get("components"))
+                if reference:
+                    entry["planned_rr"]={t:(p[t]-p["buy"])/(p["buy"]-p["stop"]) for t in STRATEGY_TARGETS}
+                    entry["outcomes"]={}
+                    for target in STRATEGY_TARGETS:
+                        event=outcome(p,series,target) if valid else {"state":"missing"}
+                        if "return_pct" in event:
+                            risk=event["entry"]-p["stop"]
+                            if risk>0:
+                                event["r_multiple"]=round((event["exit"]-event["entry"])/risk,4)
+                        entry["outcomes"][target]=event
+                result.append(entry)
+    keys=[strategy_key(r) for r in result]
+    if len(set(keys))!=len(keys):
+        raise ValueError("duplicate strategy review key")
+    return result
+
+
+def strategy_key(row):
+    return row["code"],row["model"],row["strategy"]
+
+
+def preserve_strategy_outcomes(prior, current):
+    """A completed historical decision/outcome is immutable. Only retry
+    missing price observations; never replace a known loss with newer data.
+    """
+    old={strategy_key(x):x for x in prior}
+    if set(old)!={strategy_key(x) for x in current}:
+        raise ValueError("frozen strategy review cohort changed")
+    for row in current:
+        previous=old[strategy_key(row)]
+        if {k:v for k,v in previous.items() if k!="outcomes"}!={k:v for k,v in row.items() if k!="outcomes"}:
+            raise ValueError("frozen strategy metadata changed")
+        for target,event in previous.get("outcomes",{}).items():
+            if event["state"]!="missing":
+                row["outcomes"][target]=event
+    return current
+
+
+def strategy_stats(rows, target):
+    """Resolved wins/returns use filled cases only. Ambiguous and missing
+    are explicit, unfilled/aborted orders are not losses. Gross paper returns.
+    """
+    events=[r.get("outcomes",{}).get(target,{"state":"missing"}) for r in rows]
+    base=summarize([{"event":e} for e in events],"event")
+    done=[e for e in events if "return_pct" in e and e.get("state") in ("stop","target","mark")]
+    returns=[e["return_pct"] for e in done]
+    wins=[r for r in returns if r>0];losses=[r for r in returns if r<0]
+    rvalues=[e["r_multiple"] for e in done if "r_multiple" in e]
+    def mean(xs): return round(statistics.mean(xs),4) if xs else None
+    def pct(n,d): return round(100*n/d,2) if d else None
+    n=len(done)
+    # Wilson interval for resolved simulated wins; does not address correlated
+    # trades, selection bias or missing/ambiguous bars.
+    interval=None
+    if n:
+        z=1.959963984540054;phat=len(wins)/n;den=1+z*z/n
+        center=(phat+z*z/(2*n))/den
+        half=z*math.sqrt((phat*(1-phat)+z*z/(4*n))/n)/den
+        interval=[round(100*max(0,center-half),2),round(100*min(1,center+half),2)]
+    ambiguous=base["ambiguous"]
+    base.update(wins=len(wins),losses=len(losses),breakeven=n-len(wins)-len(losses),
+                unfilled=sum(e["state"]=="unfilled" for e in events),
+                gap_below_stop=sum(e["state"]=="gap_below_stop" for e in events),
+                missing=sum(e["state"]=="missing" for e in events),
+                invalid=sum(e["state"]=="invalid" for e in events),
+                missing_with_known_entry=sum(e["state"]=="missing" and "entry" in e for e in events),
+                mean_win_pct=mean(wins),mean_loss_pct=mean(losses),
+                payoff_ratio=round(statistics.mean(wins)/abs(statistics.mean(losses)),4) if wins and losses else None,
+                profit_factor=round(sum(wins)/abs(sum(losses)),4) if losses else None,
+                mean_r_multiple=mean(rvalues),
+                mean_planned_rr=mean([r["planned_rr"][target] for r in rows if target in r.get("planned_rr",{})]),
+                resolved_win_interval95_pct=interval,
+                ambiguous_win_bounds_pct=([pct(len(wins),n+ambiguous),pct(len(wins)+ambiguous,n+ambiguous)]
+                                          if n+ambiguous else None),
+                sample_status="no_resolved_trades" if not n else "small_sample" if n<MIN_RESOLVED_SAMPLE else "descriptive_sample",
+                resolved_sample_min=MIN_RESOLVED_SAMPLE)
+    return base
+
+
+def strategy_performance():
+    groups=defaultdict(list);dates=defaultdict(set);review_count=0
+    for path in sorted((BOOK/"strategy_reviews").glob("*.json")):
+        data=read(path);review_count+=1
+        horizon=data["sessions"];day=data["strategy_day"]
+        if horizon not in HORIZONS or path.stem!=f"{day}-{horizon}":
+            raise ValueError("invalid strategy review identity")
+        for row in data["rows"]:
+            key=(row["model"],row["strategy"],horizon)
+            groups[key].append(row)
+            dates[key].add(day)
+    report=[]
+    # Emit all 4 strategies/3 horizons even when no trades exist.
+    for model in STRATEGY_MODELS:
+        for strategy in SCREEN_RULES:
+            for horizon in HORIZONS:
+                rows=groups[(model,strategy,horizon)]
+                selections=dict(
+                    selected_eligible=[r for r in rows if r["selected"] and r["eligible"]],
+                    independent_eligible=[r for r in rows if r["eligible"]],
+                    reference_confirmed=[r for r in rows if r["reference"]])
+                report.append(dict(model=model,strategy=strategy,sessions=horizon,
+                    observed_sessions=len(dates[(model,strategy,horizon)]),
+                    screened=len(rows),complete_score=sum(r["rank"] is not None for r in rows),
+                    incomplete_score=sum(r["rank"] is None for r in rows),
+                    selected=sum(r["selected"] for r in rows),
+                    cohorts={k:dict(orders=len(v),**{t:strategy_stats(v,t) for t in STRATEGY_TARGETS})
+                             for k,v in selections.items()}))
+    return dict(review_count=review_count,groups=report)
+
+
 def outcome(plan, series, target):
     """One-day limit, first touch by horizon. No inference about intraday ordering."""
     b, s, t = plan["buy"], plan["stop"], plan[target]
@@ -628,6 +791,17 @@ def execute(day, now, mode, verified):
             if start+n > idx+1:
                 continue
             if "v3_rows" in frozen:
+                # Separate strategy-level ledger; original selected model
+                # reviews, snapshots and production scores remain untouched.
+                strategy_path=BOOK/"strategy_reviews"/f"{p.stem}-{n}.json"
+                if not strategy_path.exists() or read(strategy_path).get("pending",True):
+                    strategy_dates=sessions[start:start+n]
+                    strategy_rows=strategy_review(frozen,inputs["bars"],strategy_dates)
+                    if strategy_path.exists():
+                        strategy_rows=preserve_strategy_outcomes(read(strategy_path)["rows"],strategy_rows)
+                    strategy_pending=any(e["state"]=="missing" for r in strategy_rows for e in r.get("outcomes",{}).values())
+                    write(strategy_path,dict(model=STRATEGY_REVIEW_MODEL,strategy_day=p.stem,sessions=n,
+                        end_date=strategy_dates[-1],pending=strategy_pending,rows=strategy_rows))
                 v3_path=BOOK/"v3_reviews"/f"{p.stem}-{n}.json"
                 if not v3_path.exists() or read(v3_path).get("pending",True):
                     v3_dates=sessions[start:start+n]
@@ -674,6 +848,13 @@ def execute(day, now, mode, verified):
         model=V5_MODEL,official_publication_allowed=False,horizons=list(HORIZONS),comparison=v5_aggregate()))
     write(BOOK/"optimizer_v6_summary.json",dict(as_of=day,generated_at=now.isoformat(),
         model=V6_MODEL,official_publication_allowed=False,horizons=list(HORIZONS),comparison=v6_aggregate()))
+    write(BOOK/"strategy_performance_latest.json",dict(as_of=day,generated_at=now.isoformat(),
+        model=STRATEGY_REVIEW_MODEL,official_publication_allowed=False,evaluation_status="paper_trial",
+        horizons=list(HORIZONS),targets=list(STRATEGY_TARGETS),
+        entry_policy="next_session_limit_only_skip_open_at_or_below_stop",
+        exit_policy="first_stop_or_target_else_horizon_close_ambiguous_excluded",
+        costs="gross_before_fees_taxes_slippage",scope_note="cohorts_overlap_do_not_sum; reference_not_buy",
+        **strategy_performance()))
     print("Phase one:",day,"ETF official",current,"trial",len(rows),"snapshot",planned.exists())
 
 
