@@ -1024,7 +1024,7 @@ def calculate_metrics(
 # スクリーニング
 # ============================================================
 
-def apply_screen(metrics):
+def apply_screen(metrics, limit=10):
     if metrics.empty:
         return metrics.copy()
 
@@ -1071,7 +1071,7 @@ def apply_screen(metrics):
         ascending=False
     )
 
-    return result.head(10)
+    return result if limit is None else result.head(limit)
 
 
 def apply_reacceleration_screen(metrics):
@@ -5298,6 +5298,30 @@ def main():
             strategy_hits
         )
     )
+
+    if os.getenv("PHASE_ONE") == "1":
+        # Research-only expansion: identical filters, no turnover top-10
+        # truncation before the optimizer. Existing ranking is untouched.
+        try:
+            from phase_one import write as phase_write
+            original_codes = {stock["code"] for stock in strategy_hits}
+            uncapped=apply_screen(metrics,limit=None)
+            additional=attach_grades(uncapped[~uncapped["code"].astype(str).isin(original_codes)].copy(),
+                                      "25MA_pullback")
+            extra=build_strategy_hits(additional,None,None,None)
+            extra=attach_strategy_fit_scores(extra)
+            extra=attach_technical_scores(extra)
+            for stock in extra:
+                stock["market_evaluation"]=dict(market_evaluation)
+            extra=attach_volume_supply_scores(extra)
+            extra=attach_sector_scores_to_hits(extra,sector_evaluation_data)
+            extra=apply_final_evaluation_to_hits(extra)
+            for stock in extra:
+                stock["trend_summary"]=build_summary(stock,expected_date,False)
+            phase_write(Path(".phase_expanded.json"),make_json_safe(dict(
+                base_date=expected_date,results=extra,uncapped_25ma_count=len(uncapped))))
+        except Exception as exc:
+            print(f"::warning::V3 expanded cohort unavailable: {exc}",flush=True)
 
     # 最終点の高い順
     strategy_hits.sort(
