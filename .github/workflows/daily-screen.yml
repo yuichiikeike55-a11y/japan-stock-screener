@@ -62,7 +62,7 @@ jobs:
         run: |
           set -euo pipefail
           cp -- .screener-source/{screener,sector_indices,market_data_runner,validate_screening_output}.py .
-          cp -- .screener-source/{phase_one,sector_breadth,test_phase_one,test_sector_recovery,trend_contract,test_trend_contract,order_optimizer,test_order_optimizer}.py .
+          cp -- .screener-source/{phase_one,sector_breadth,test_phase_one,test_sector_recovery,trend_contract,test_trend_contract,order_optimizer,test_order_optimizer,market_internal,test_market_internal}.py .
           mkdir -p market_data scripts
           cp -- .screener-source/market_data/*.py market_data/
           cp -- .screener-source/scripts/export_stock_json.py scripts/
@@ -183,7 +183,7 @@ jobs:
 
       - name: Check Python syntax
         run: |
-          python -m unittest test_phase_one test_sector_recovery test_trend_contract test_order_optimizer
+          python -m unittest test_phase_one test_sector_recovery test_trend_contract test_order_optimizer test_market_internal
           python -m py_compile \
             market_data_runner.py \
             sector_indices.py \
@@ -633,6 +633,15 @@ jobs:
           assert v6["official_publication_allowed"] is False and v6["base_date"] == trial["base_date"]
           assert v6["unique_stock_count"] == v5["unique_stock_count"] == len(v6["results"])
           assert v6["weights"] == {"chart":30,"sector":25,"market":10,"credit":5,"order_fit":30}
+          from market_internal import validate_evidence
+          evidence = v6["market_internal_evidence"]
+          assert evidence["base_date"] == v6["base_date"]
+          if evidence["status"] == "verified_internal":
+              score, _ = validate_evidence(evidence,v6["base_date"],v6["generated_at"],v6["source_ranking_status"])
+              assert 0 <= score <= 9
+          else:
+              assert evidence["status"] == "unavailable" and evidence["reason"]
+          print("Internal market evidence:", evidence["status"])
           for row in v6["results"]:
               ev = row["evaluation"]
               assert ev["official_publication_allowed"] is False
