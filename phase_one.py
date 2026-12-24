@@ -9,7 +9,7 @@ import os
 import statistics
 
 from order_optimizer import (MODEL as OPTIMIZER_MODEL, V3_MODEL, confirmed_pivots,
-                             plan_v2, score_v2, plan_v3, score_v3)
+                             plan_v2, score_v2, plan_v3, score_v3, V4_MODEL, V4_WEIGHTS, score_v4)
 
 ROOT = Path("output")
 BOOK = ROOT / "evaluation"
@@ -219,6 +219,7 @@ def make_v3_rows(ranking, inputs, base_rows, expanded=None):
         code=row["code"]
         p=plan_v3(row,inputs["atr"].get(code),inputs.get("windows",{}).get(code))
         ev=score_v3(row,p)
+        merged=score_v4(row,p)
         # Price eligibility alone must not be described as a buy signal.
         tr=row.get("trend_summary") or {}
         both_down=tr.get("stock_ma25_direction")==tr.get("sector_ma25_direction")=="down"
@@ -229,7 +230,7 @@ def make_v3_rows(ranking, inputs, base_rows, expanded=None):
         out.append(dict(code=code,name=row["name"],strategy=row["primary_strategy"],
                         close=row["metrics"]["close"],source="original" if code in codes else "uncapped_25ma",
                         plan=p,evaluation=ev,price_eligible=p["order"]=="paper",entry_decision=decision,
-                        trend_summary=tr,v2_plan=old,official_publication_allowed=False))
+                        trend_summary=tr,v2_plan=old,v4_evaluation=merged,official_publication_allowed=False))
     return out,coverage
 
 
@@ -250,6 +251,12 @@ def v3_review(rows, snapshot, bars, days):
             if p["order"]=="paper":
                 x[prefix+"_outcomes"]={t:outcome(p,series,t) if valid else {"state":"missing"}
                                        for t in ("target1","target2")}
+        if "v4_evaluation" in row:
+            # Only values frozen before market open are comparable.
+            ev=row["v4_evaluation"]
+            x["v4_entry_decision"]=ev["entry_decision"]
+            x["v4_rank"]=ev["rank"]
+            x["v4_score"]=ev["score"]
         result.append(x)
     return result
 
@@ -268,6 +275,28 @@ def v3_aggregate():
             item[model]=dict(eligible=len(eligible),**{k:summarize(eligible,k) for k in ("target1","target2")})
         result.append(item)
     return result
+
+
+def v4_aggregate():
+    """Compare v3 and v4 actual entry gates on same frozen cohorts;
+    do not count unknown market-dependent ranks as rejected trades.
+    """
+    groups=defaultdict(list)
+    for path in sorted((BOOK/"v3_reviews").glob("*.json")):
+        data=read(path)
+        for row in data["rows"]:
+            if "v4_entry_decision" in row:
+                groups[(data["sessions"],row["source"])].append(row)
+    report=[]
+    for (n,source),rows in sorted(groups.items()):
+        resolved=[r for r in rows if r["v4_rank"] is not None]
+        item=dict(sessions=n,source=source,common_candidates=len(rows),
+                  complete_v4_evaluations=len(resolved))
+        for model, key in (("v3","entry_decision"),("v4","v4_entry_decision")):
+            selected=[r.get("v3_outcomes",{}) for r in resolved if r[key]=="eligible"]
+            item[model]=dict(eligible=len(selected),**{k:summarize(selected,k) for k in ("target1","target2")})
+        report.append(item)
+    return report
 
 
 def outcome(plan, series, target):
@@ -461,7 +490,23 @@ def execute(day, now, mode, verified):
         price_eligible=sum(r["price_eligible"] for r in v3_rows),
         entry_eligible=sum(r["entry_decision"]=="eligible" for r in v3_rows),
         v2_combinations=sum(r["v2_plan"]["candidate_count"] for r in v3_rows),
-        v3_combinations=sum(r["plan"]["candidate_count"] for r in v3_rows),results=v3_rows))
+        v3_combinations=sum(r["plan"]["candidate_count"] for r in v3_rows),
+        results=[{k:v for k,v in r.items() if k!="v4_evaluation"} for r in v3_rows]))
+    v4_rows=[dict(code=r["code"],name=r["name"],strategy=r["strategy"],close=r["close"],
+                  source=r["source"],trend_summary=r["trend_summary"],plan=r["plan"],
+                  price_eligible=r["price_eligible"],entry_decision=r["v4_evaluation"]["entry_decision"],
+                  evaluation=r["v4_evaluation"],comparison_v3=r["evaluation"],
+                  official_publication_allowed=False) for r in v3_rows]
+    v4_rows.sort(key=lambda r:(r["evaluation"]["score"] is not None,
+        r["evaluation"]["max_score"],r["evaluation"]["score"] if r["evaluation"]["score"] is not None
+        else (r["evaluation"]["raw_score"] if r["evaluation"]["raw_score"] is not None else -1)),reverse=True)
+    write(BOOK/"optimizer_v4_latest.json",dict(base_date=day,generated_at=now.isoformat(),
+        model=V4_MODEL,weights=V4_WEIGHTS,official_publication_allowed=False,
+        evaluation_status="paper_trial",source_ref=os.getenv("SOURCE_REF"),
+        source_ranking_status=ranking["publication_status"],market_adjustment="not_applied",
+        expanded_coverage=coverage,unique_stock_count=len(v4_rows),
+        complete_evaluations=sum(r["evaluation"]["score"] is not None for r in v4_rows),
+        entry_eligible=sum(r["entry_decision"]=="eligible" for r in v4_rows),results=v4_rows))
     # A pre-open morning snapshot supersedes the previous evening's fallback.
     # Never reconstruct a plan from an already-open session.
     strategy_day = sessions[idx+1]
@@ -526,6 +571,9 @@ def execute(day, now, mode, verified):
     write(BOOK/"optimizer_v3_summary.json",dict(as_of=day,generated_at=now.isoformat(),
         model=V3_MODEL,official_publication_allowed=False,horizons=list(HORIZONS),
         comparison=v3_aggregate()))
+    write(BOOK/"optimizer_v4_summary.json",dict(as_of=day,generated_at=now.isoformat(),
+        model=V4_MODEL,official_publication_allowed=False,horizons=list(HORIZONS),
+        comparison=v4_aggregate()))
     print("Phase one:",day,"ETF official",current,"trial",len(rows),"snapshot",planned.exists())
 
 
