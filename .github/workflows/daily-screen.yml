@@ -570,6 +570,7 @@ jobs:
         run: python scripts/export_stock_json.py
 
       - name: Verify paper ledger without publication
+        id: paper_validation
         if: >-
           ${{
             !inputs.publish && inputs.official_base_85 &&
@@ -653,7 +654,22 @@ jobs:
                       if not result["resolved"]:
                           assert result["win_pct"] is None
           print("[PAPER LEDGER VALIDATED WITHOUT PUSH]", trial["base_date"], trial["unique_stock_count"])
+          print("[V6 VERIFIED]", "base_date", v6["base_date"], "candidates", v6["unique_stock_count"],
+                "credit_evaluated", v6["credit_evaluated_count"], "complete", v6["complete_evaluations"],
+                "eligible", v6["entry_eligible"], "strategy_review_files", performance["review_count"])
           PYTEST
+
+      - name: Upload verified private paper evaluation
+        if: ${{ !inputs.publish && steps.paper_validation.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-paper-evaluation
+          path: |
+            output/evaluation/optimizer_v5_latest.json
+            output/evaluation/optimizer_v6_latest.json
+            output/evaluation/strategy_performance_latest.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Publish provisional screening results
         id: provisional_publish
@@ -899,12 +915,18 @@ jobs:
           PROVISIONAL: ${{ steps.provisional_publish.outcome }}
           PROVISIONAL_VALIDATION: ${{ steps.provisional_validation.outcome }}
           PROVISIONAL_EXPORT: ${{ steps.provisional_stock_export.outcome }}
+          PAPER_VALIDATION: ${{ steps.paper_validation.outcome }}
+          PAPER_REQUIRED: ${{ inputs.official_base_85 }}
         run: |
           set -euo pipefail
           if [[ "${LEDGER_FAILED:-0}" == "1" ]]; then
             echo "Ranking preserved, paper ledger failed"; exit 1
           fi
           if [[ "$PUBLISH" != "true" || "$REF" != "refs/heads/main" ]]; then
+            if [[ "$PUBLISH" != "true" && "$PAPER_REQUIRED" == "true" && "$PAPER_VALIDATION" != "success" ]]; then
+              echo "[TEST FAILED] Paper evaluation was not validated"
+              exit 1
+            fi
             if [[ "$READY" == "success" && "$EXPORT" == "success" ]]; then
               echo "[TEST PASSED] Official output validated; no push"
             elif [[ "$PROVISIONAL_VALIDATION" == "success" && "$PROVISIONAL_EXPORT" == "success" ]]; then
