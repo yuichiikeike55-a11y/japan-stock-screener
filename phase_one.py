@@ -10,7 +10,9 @@ import statistics
 
 from order_optimizer import (MODEL as OPTIMIZER_MODEL, V3_MODEL, confirmed_pivots,
                              plan_v2, score_v2, plan_v3, score_v3, V4_MODEL, V4_WEIGHTS, score_v4, V5_MODEL, SCREEN_RULES,
-                             V5_CHART_WEIGHTS, V5_RSI_IDEAL, evaluate_v5_strategies)
+                             V5_CHART_WEIGHTS, V5_RSI_IDEAL, evaluate_v5_strategies,
+                             V6_MODEL, V6_WEIGHTS, V6_CHART_WEIGHTS, V6_VOLUME_THRESHOLDS,
+                             authorized_credit_scores, unavailable_credit, evaluate_v6_strategies)
 
 ROOT = Path("output")
 BOOK = ROOT / "evaluation"
@@ -195,7 +197,7 @@ def make_rows(ranking, breadth, atr, prior=(), pivots=None):
     return result
 
 
-def make_v3_rows(ranking, inputs, base_rows, expanded=None):
+def make_v3_rows(ranking, inputs, base_rows, expanded=None, credit_scores=None):
     """Source screening thresholds are unchanged. Add only genuine extra hits
     from the uncapped 25MA result. Never mix dates or change official scores.
     """
@@ -222,6 +224,8 @@ def make_v3_rows(ranking, inputs, base_rows, expanded=None):
         ev=score_v3(row,p)
         merged=score_v4(row,p)
         aligned=evaluate_v5_strategies(row,inputs["atr"].get(code),inputs.get("windows",{}).get(code))
+        credit=(credit_scores or {}).get(code,unavailable_credit("no_authorized_credit_record_for_code"))
+        with_credit=evaluate_v6_strategies(row,inputs["atr"].get(code),inputs.get("windows",{}).get(code),aligned,credit)
         # Price eligibility alone must not be described as a buy signal.
         tr=row.get("trend_summary") or {}
         both_down=tr.get("stock_ma25_direction")==tr.get("sector_ma25_direction")=="down"
@@ -232,7 +236,7 @@ def make_v3_rows(ranking, inputs, base_rows, expanded=None):
         out.append(dict(code=code,name=row["name"],strategy=row["primary_strategy"],
                         close=row["metrics"]["close"],source="original" if code in codes else "uncapped_25ma",
                         plan=p,evaluation=ev,price_eligible=p["order"]=="paper",entry_decision=decision,
-                        trend_summary=tr,v2_plan=old,v4_evaluation=merged,v5_result=aligned,official_publication_allowed=False))
+                        trend_summary=tr,v2_plan=old,v4_evaluation=merged,v5_result=aligned,v6_result=with_credit,official_publication_allowed=False))
     return out,coverage
 
 
@@ -266,6 +270,14 @@ def v3_review(rows, snapshot, bars, days):
             x["v5_score"]=ev["score"]
             if ev["entry_decision"]=="eligible":
                 x["v5_outcomes"]={t:outcome(p5,series,t) if valid else {"state":"missing"}
+                                   for t in ("target1","target2")}
+        if "v6_result" in row:
+            aligned=row["v6_result"];ev=aligned["evaluation"];p6=aligned["plan"]
+            x["v6_entry_decision"]=ev["entry_decision"]
+            x["v6_rank"]=ev["rank"]
+            x["v6_score"]=ev["score"]
+            if ev["entry_decision"]=="eligible":
+                x["v6_outcomes"]={t:outcome(p6,series,t) if valid else {"state":"missing"}
                                    for t in ("target1","target2")}
         result.append(x)
     return result
@@ -325,6 +337,26 @@ def v5_aggregate():
         for model,key,outcomes in (("v4","v4_entry_decision","v3_outcomes"),
                                    ("v5","v5_entry_decision","v5_outcomes")):
             selected=[r.get(outcomes,{}) for r in complete if r[key]=="eligible"]
+            item[model]=dict(eligible=len(selected),**{k:summarize(selected,k) for k in ("target1","target2")})
+        result.append(item)
+    return result
+
+
+def v6_aggregate():
+    """Compare complete frozen v5/v6 scores only. Missing credit is an
+    unassessed cohort, not a rejected trade."""
+    groups=defaultdict(list)
+    for path in sorted((BOOK/"v3_reviews").glob("*.json")):
+        data=read(path)
+        for row in data["rows"]:
+            if "v6_entry_decision" in row:
+                groups[(data["sessions"],row["source"])].append(row)
+    result=[]
+    for (n,source),rows in sorted(groups.items()):
+        complete=[r for r in rows if r["v6_rank"] is not None and r.get("v5_rank") is not None]
+        item=dict(sessions=n,source=source,common_candidates=len(rows),complete_evaluations=len(complete))
+        for model in ("v5","v6"):
+            selected=[r.get(model+"_outcomes",{}) for r in complete if r[model+"_entry_decision"]=="eligible"]
             item[model]=dict(eligible=len(selected),**{k:summarize(selected,k) for k in ("target1","target2")})
         result.append(item)
     return result
@@ -508,7 +540,9 @@ def execute(day, now, mode, verified):
         expanded=read(expanded_path) if expanded_path.exists() else None
     except (OSError,ValueError):
         expanded=None
-    v3_rows,coverage=make_v3_rows(ranking,inputs,rows,expanded)
+    credit_scores,credit_status=authorized_credit_scores(os.getenv("CREDIT_SNAPSHOT_JSON"),
+        day,sessions,now)
+    v3_rows,coverage=make_v3_rows(ranking,inputs,rows,expanded,credit_scores)
     v3_rows.sort(key=lambda r:(r["evaluation"]["max_score"],
         -1 if r["evaluation"]["score"] is None else r["evaluation"]["score"]),reverse=True)
     write(BOOK/"optimizer_v3_latest.json",dict(base_date=day,generated_at=now.isoformat(),
@@ -522,7 +556,7 @@ def execute(day, now, mode, verified):
         entry_eligible=sum(r["entry_decision"]=="eligible" for r in v3_rows),
         v2_combinations=sum(r["v2_plan"]["candidate_count"] for r in v3_rows),
         v3_combinations=sum(r["plan"]["candidate_count"] for r in v3_rows),
-        results=[{k:v for k,v in r.items() if k not in ("v4_evaluation","v5_result")} for r in v3_rows]))
+        results=[{k:v for k,v in r.items() if k not in ("v4_evaluation","v5_result","v6_result")} for r in v3_rows]))
     v4_rows=[dict(code=r["code"],name=r["name"],strategy=r["strategy"],close=r["close"],
                   source=r["source"],trend_summary=r["trend_summary"],plan=r["plan"],
                   price_eligible=r["price_eligible"],entry_decision=r["v4_evaluation"]["entry_decision"],
@@ -553,6 +587,22 @@ def execute(day, now, mode, verified):
         matched_stock_count=sum(bool(r["matched_strategies"]) for r in v5_rows),
         complete_evaluations=sum(r["evaluation"]["score"] is not None for r in v5_rows),
         entry_eligible=sum(r["evaluation"]["entry_decision"]=="eligible" for r in v5_rows),results=v5_rows))
+    v6_rows=[dict(code=r["code"],name=r["name"],close=r["close"],source=r["source"],
+                  trend_summary=r["trend_summary"],comparison_v5=r["v5_result"]["evaluation"],
+                  original_strategy=r["strategy"],**r["v6_result"],
+                  official_publication_allowed=False) for r in v3_rows]
+    v6_rows.sort(key=lambda r:(r["evaluation"]["score"] is not None,r["evaluation"]["max_score"],
+        r["evaluation"]["score"] if r["evaluation"]["score"] is not None else
+        r["evaluation"]["raw_score"] if r["evaluation"]["raw_score"] is not None else -1),reverse=True)
+    write(BOOK/"optimizer_v6_latest.json",dict(base_date=day,generated_at=now.isoformat(),model=V6_MODEL,
+        weights=V6_WEIGHTS,screen_contract=SCREEN_RULES,strategy_chart_weights=V6_CHART_WEIGHTS,
+        volume_thresholds=V6_VOLUME_THRESHOLDS,credit_source_status=credit_status,
+        official_publication_allowed=False,evaluation_status="paper_trial",source_ref=os.getenv("SOURCE_REF"),
+        source_ranking_status=ranking["publication_status"],market_adjustment="not_applied",
+        expanded_coverage=coverage,unique_stock_count=len(v6_rows),
+        credit_evaluated_count=sum(r["evaluation"]["components"].get("credit") is not None for r in v6_rows),
+        complete_evaluations=sum(r["evaluation"]["score"] is not None for r in v6_rows),
+        entry_eligible=sum(r["evaluation"]["entry_decision"]=="eligible" for r in v6_rows),results=v6_rows))
     # A pre-open morning snapshot supersedes the previous evening's fallback.
     # Never reconstruct a plan from an already-open session.
     strategy_day = sessions[idx+1]
@@ -585,12 +635,12 @@ def execute(day, now, mode, verified):
                     if v3_path.exists():
                         old={r["code"]:r for r in read(v3_path)["rows"]}
                         for r in outcomes:
-                            for k in ("v2_outcomes","v3_outcomes","v5_outcomes"):
+                            for k in ("v2_outcomes","v3_outcomes","v5_outcomes","v6_outcomes"):
                                 previous=old.get(r["code"],{}).get(k,{})
                                 for t,event in previous.items():
                                     if event["state"]!="missing":
                                         r.setdefault(k,{})[t]=event
-                    pending=any(e["state"]=="missing" for r in outcomes for k in ("v2_outcomes","v3_outcomes","v5_outcomes")
+                    pending=any(e["state"]=="missing" for r in outcomes for k in ("v2_outcomes","v3_outcomes","v5_outcomes","v6_outcomes")
                                 for e in r.get(k,{}).values())
                     write(v3_path,dict(strategy_day=p.stem,sessions=n,end_date=v3_dates[-1],
                                         pending=pending,rows=outcomes))
@@ -622,6 +672,8 @@ def execute(day, now, mode, verified):
         comparison=v4_aggregate()))
     write(BOOK/"optimizer_v5_summary.json",dict(as_of=day,generated_at=now.isoformat(),
         model=V5_MODEL,official_publication_allowed=False,horizons=list(HORIZONS),comparison=v5_aggregate()))
+    write(BOOK/"optimizer_v6_summary.json",dict(as_of=day,generated_at=now.isoformat(),
+        model=V6_MODEL,official_publication_allowed=False,horizons=list(HORIZONS),comparison=v6_aggregate()))
     print("Phase one:",day,"ETF official",current,"trial",len(rows),"snapshot",planned.exists())
 
 
