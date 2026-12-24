@@ -1053,6 +1053,31 @@ def authorized_credit_scores(raw,base_date,sessions,now):
         return {},"invalid_credit_input"
 
 
+def finalize_v6(plan, chart, components, credit, cap_reasons, cap, contract, order_breakdown):
+    """Shared v6 finalization for source and a separately verified chat overlay.
+    Noncredit components and the frozen order/rank caps are not recalculated.
+    """
+    credit=credit if isinstance(credit,dict) else unavailable_credit("authorized_credit_input_not_configured")
+    parts={k:components.get(k) for k in V6_WEIGHTS}
+    c=credit.get("score")
+    parts["credit"]=c if credit.get("status")=="verified_authorized_input" and number(c) and 0<=c<=5 else None
+    missing=[k for k,v in parts.items() if v is None]
+    maximum=sum(V6_WEIGHTS[k] for k,v in parts.items() if v is not None)
+    raw=round(sum(v for v in parts.values() if v is not None),1) if maximum else None
+    reasons=list(cap_reasons)
+    directions="trend_unconfirmed" not in reasons
+    complete=not missing and directions and contract.get("matched") is True and cap is not None
+    final=min(raw,cap) if complete else None
+    rank=next(l for cutoff,l in zip((90,80,70,60,50,0),LABELS) if final>=cutoff) if complete else None
+    eligible=(complete and chart["entry_confirmed"] and plan.get("order")=="paper" and rank in ("S","A","B"))
+    decision="eligible" if eligible else "watch" if not complete and chart and chart["entry_confirmed"] and plan.get("order")=="paper" and cap is not None and cap>=70 else "skip"
+    return dict(model=V6_MODEL,score=final,raw_score=raw,max_score=maximum,components=parts,
+                weights=V6_WEIGHTS,chart_breakdown=chart,credit_evaluation=credit,
+                order_breakdown=order_breakdown,screen_contract=contract,
+                score_cap=cap,cap_reasons=reasons,missing_components=missing,rank=rank,
+                entry_decision=decision,official_publication_allowed=False)
+
+
 def score_v6(row,plan,window,atr,v5_evaluation,credit=None):
     """Same entry/cap policy as v5. Missing credit is null, not zero,
     and legacy volume/supply points are never carried across."""
@@ -1062,26 +1087,9 @@ def score_v6(row,plan,window,atr,v5_evaluation,credit=None):
         old=v5_evaluation["components"]
         parts={k:old.get(k) for k in ("sector","market","order_fit")}
         parts["chart"]=chart["score"] if chart else None
-        c=credit.get("score")
-        parts["credit"]=c if credit.get("status")=="verified_authorized_input" and number(c) and 0<=c<=5 else None
-        parts={k:parts.get(k) for k in V6_WEIGHTS}
-        missing=[k for k,v in parts.items() if v is None]
-        maximum=sum(V6_WEIGHTS[k] for k,v in parts.items() if v is not None)
-        raw=round(sum(v for v in parts.values() if v is not None),1) if maximum else None
-        reasons=list(v5_evaluation.get("cap_reasons",[]))
-        cap=v5_evaluation.get("score_cap")
-        contract=v5_evaluation.get("screen_contract",{})
-        directions="trend_unconfirmed" not in reasons
-        complete=not missing and directions and contract.get("matched") is True and cap is not None
-        final=min(raw,cap) if complete else None
-        rank=next(l for cutoff,l in zip((90,80,70,60,50,0),LABELS) if final>=cutoff) if complete else None
-        eligible=(complete and chart["entry_confirmed"] and plan.get("order")=="paper" and rank in ("S","A","B"))
-        decision="eligible" if eligible else "watch" if not complete and chart and chart["entry_confirmed"] and plan.get("order")=="paper" and cap is not None and cap>=70 else "skip"
-        return dict(model=V6_MODEL,score=final,raw_score=raw,max_score=maximum,components=parts,
-                    weights=V6_WEIGHTS,chart_breakdown=chart,credit_evaluation=credit,
-                    order_breakdown=v5_evaluation.get("order_breakdown"),screen_contract=contract,
-                    score_cap=cap,cap_reasons=reasons,missing_components=missing,rank=rank,
-                    entry_decision=decision,official_publication_allowed=False)
+        return finalize_v6(plan,chart,parts,credit,v5_evaluation.get("cap_reasons",[]),
+                           v5_evaluation.get("score_cap"),v5_evaluation.get("screen_contract",{}),
+                           v5_evaluation.get("order_breakdown"))
     except (KeyError,TypeError,ValueError,OverflowError):
         return dict(model=V6_MODEL,score=None,raw_score=None,max_score=0,components={k:None for k in V6_WEIGHTS},
                     weights=V6_WEIGHTS,chart_breakdown=None,credit_evaluation=credit,
