@@ -27,6 +27,8 @@ on:
     secrets:
       NIKKEI_OVERNIGHT_JSON:
         required: false
+      CREDIT_SNAPSHOT_JSON:
+        required: false
 
 permissions:
   contents: write
@@ -580,6 +582,7 @@ jobs:
           SECTOR_VALIDATION: ${{ steps.sector_validation.outcome }}
           PLAN_MODE: ${{ steps.date.outputs.run_mode }}
           SOURCE_REF: ${{ inputs.source_ref }}
+          CREDIT_SNAPSHOT_JSON: ${{ secrets.CREDIT_SNAPSHOT_JSON }}
         run: |
           python phase_one.py
           python - <<'PYTEST'
@@ -625,6 +628,18 @@ jobs:
               if ev["score"] is not None and ev["score"] >= 70:
                   assert ev["screen_contract"]["matched"] and ev["entry_decision"] == "eligible"
                   assert ev["chart_breakdown"]["entry_confirmed"]
+          v6 = json.loads(Path("output/evaluation/optimizer_v6_latest.json").read_text())
+          assert v6["official_publication_allowed"] is False and v6["base_date"] == trial["base_date"]
+          assert v6["unique_stock_count"] == v5["unique_stock_count"] == len(v6["results"])
+          assert v6["weights"] == {"chart":30,"sector":25,"market":10,"credit":5,"order_fit":30}
+          for row in v6["results"]:
+              ev = row["evaluation"]
+              assert ev["official_publication_allowed"] is False
+              assert "volume_supply" not in ev["components"]
+              if ev["components"].get("credit") is None:
+                  assert ev["score"] is None and ev["rank"] is None
+              if ev["score"] is not None and ev["score"] >= 70:
+                  assert ev["screen_contract"]["matched"] and ev["entry_decision"] == "eligible"
           print("[PAPER LEDGER VALIDATED WITHOUT PUSH]", trial["base_date"], trial["unique_stock_count"])
           PYTEST
 
@@ -646,6 +661,7 @@ jobs:
           SECTOR_VALIDATION: ${{ steps.sector_validation.outcome }}
           PLAN_MODE: ${{ steps.date.outputs.run_mode }}
           SOURCE_REF: ${{ inputs.source_ref }}
+          CREDIT_SNAPSHOT_JSON: ${{ secrets.CREDIT_SNAPSHOT_JSON }}
           OFFICIAL_BASE_85: ${{ inputs.official_base_85 }}
         run: |
           set -euo pipefail
