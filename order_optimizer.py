@@ -460,3 +460,155 @@ def score_v3(row, plan, market_score=None):
                     missing_components=["unverified_source_evaluation"],rank_cap="C",
                     rank_cap_reasons=["unverified_source_evaluation"],
                     official_publication_allowed=False,detail=str(exc))
+
+
+# v4 only changes research scoring. Price discovery, thresholds, original
+# production and older paper results remain unchanged.
+V4_MODEL = "merged_chart30_order30_v4"
+V4_WEIGHTS = {"chart":30,"sector":25,"market":10,"volume_supply":5,"order_fit":30}
+
+
+def chart_score_30(row):
+    """Unique indicator ownership within a merged chart score.
+    Trend (12), strategy-specific price pattern (12), RSI (6).
+    Volume is an entry filter/standalone supply score, not chart points.
+    All missing inputs remain unavailable, not zero.
+    """
+    m=row["metrics"]
+    strategy=row["primary_strategy"]
+    direction=m.get("ma25_direction")
+    tr=row.get("trend_summary") or {}
+    close,ma25,ma75=(m.get(k) for k in ("close","ma25","ma75"))
+    rsi=m.get("rsi14")
+    if (direction not in ("up","flat","down") or
+        (tr.get("stock_ma25_direction") is not None and direction!=tr["stock_ma25_direction"])
+        or not all(number(x,True) for x in (close,ma25,ma75))
+        or not number(rsi) or not 0<=rsi<=100):
+        return None
+    trend=(8 if direction=="up" else 3 if direction=="flat" else 0)+4*int(ma25>ma75)
+    momentum=(6 if 55<=rsi<=70 else 5 if 50<=rsi<55 else 4 if 45<=rsi<50
+              else 3 if 40<=rsi<45 else 1 if 30<=rsi<40 else 4 if 70<rsi<=75
+              else 2 if 75<rsi<=80 else 0)
+    # Gap is derived from the same validated base-day close/MA, not scored
+    # again in trend or momentum.
+    gap=round((close/ma25-1)*100,10)
+    if strategy in ("25MA_pullback","reacceleration_pullback"):
+        touch,recover=(m.get(k) for k in ("touched_ma25","recovered_ma25"))
+        if not isinstance(touch,bool) or not isinstance(recover,bool):
+            return None
+        if strategy=="25MA_pullback":
+            reaction=8 if recover else 4 if touch else 0
+            location=4 if 0<=gap<=2 else 2 if -1<=gap<=3 else 0
+            pattern_parts={"ma25_reaction":reaction,"pullback_location":location}
+        else:
+            previous=m.get("previous_close")
+            if not number(previous,True):
+                return None
+            reaction=6 if recover else 3 if touch else 0
+            location=3 if -1<=gap<=3 else 0
+            pattern_parts={"ma25_reaction":reaction,"pullback_location":location,
+                           "price_reacceleration":3*int(close>previous)}
+    elif strategy=="initial_breakout_pullback":
+        h20,h52=(m.get(k) for k in ("high20","high52"))
+        if (not all(number(x,True) for x in (h20,h52)) or
+            m.get("high52_available",True) is not True
+            or (m.get("data_quality_status")=="warning" and any("high52" in str(f) for f in m.get("data_quality_flags",[])))):
+            return None
+        g20,g52=round((close/h20-1)*100,10),round((close/h52-1)*100,10)
+        pattern_parts={"near_20_session_high":7*int(-4<=g20<=1),
+                       "near_52_week_high":5*int(-6<=g52<=1)}
+    elif strategy=="volume_initial_catch":
+        previous,hi,lo=(m.get(k) for k in ("previous_close","high","low"))
+        if not all(number(x,True) for x in (previous,hi,lo)) or not lo<=close<=hi:
+            return None
+        position=(close-lo)/(hi-lo) if hi>lo else 0
+        pattern_parts={"price_advance":6*int(close>previous),
+                       "close_position":6 if position>=.7 else 3 if position>=.5 else 0}
+    else:
+        return None
+    pattern=sum(pattern_parts.values())
+    return dict(score=trend+pattern+momentum,trend=trend,pattern=pattern,momentum=momentum,
+                trend_breakdown={"ma25_direction":8 if direction=="up" else 3 if direction=="flat" else 0,
+                                 "ma25_above_ma75":4*int(ma25>ma75)},
+                pattern_breakdown=pattern_parts,indicator_ownership="unique_chart_signals_v1")
+
+
+def order_score_30(plan):
+    """Validate v3 plan before scoring. 5 structure + 10 ATR + 10 RR + 5 all-pass.
+    Failed ATR/RR gets zero for that component; no assumed price levels.
+    """
+    if not isinstance(plan,dict) or plan.get("model")!=V3_MODEL:
+        return None
+    legacy=verified_order_fit(plan)
+    if legacy is None:
+        return None
+    if not all(k in plan for k in ("buy","stop","target1","target2")):
+        return dict(score=0,structure=0,atr=0,rr=0,all_pass=0) if legacy==0 else None
+    atr=10 if plan["atr_ratio"]>=IDEAL_ATR else 7 if plan["atr_ratio"]>=MIN_ATR else 0
+    rr=10 if plan["rr1"]>=MIN_RR else 0
+    last=5 if plan["order"]=="paper" else 0
+    return dict(score=5+atr+rr+last,structure=5,atr=atr,rr=rr,all_pass=last)
+
+
+def _score_v4(row, plan, market_score=None):
+    """Merged chart 30 / sector 25 / market 10 / supply 5 / order 30.
+    Report uncapped score for diagnosis; numerical score and rank obey the
+    same existing safety caps. Missing components/directions never produce a
+    complete rank. No legacy strategy/technical points or overlap bonus.
+    """
+    f=row["final_evaluation"]
+    b=f["score_breakdown"]
+    chart=chart_score_30(row)
+    order=order_score_30(plan)
+    market=b.get("market") if market_score is None else market_score
+    vals={"chart":chart["score"] if chart else None,"sector":b.get("sector"),
+          "market":market*10/15 if number(market) and 0<=market<=15 else None,
+          "volume_supply":b.get("volume_supply")/2 if number(b.get("volume_supply")) and 0<=b["volume_supply"]<=10 else None,
+          "order_fit":order["score"] if order else None}
+    parts={k:v if number(v) and 0<=v<=V4_WEIGHTS[k] else None for k,v in vals.items()}
+    missing=[k for k,v in parts.items() if v is None]
+    maximum=sum(V4_WEIGHTS[k] for k,v in parts.items() if v is not None)
+    # Same strategy indicators can produce several hits. Keep hit-count
+    # metadata in the source; do not award it again in the merged chart trial.
+    raw=round(sum(v for v in parts.values() if v is not None),1) if maximum else None
+    tr=row.get("trend_summary") or {}
+    directions=(tr.get("stock_ma25_direction") in ("up","down","flat") and
+                tr.get("sector_ma25_direction") in ("up","down","flat") and
+                tr.get("sector_direction_status") in ("verified","estimated") and
+                (row.get("base_date") is None or tr.get("base_date")==row["base_date"]))
+    cap,reasons=100,[]
+    if order is not None and plan.get("order")!="paper":
+        cap=59.9 if order["structure"]==0 else 69.9
+        reasons.append("order_not_eligible")
+    if plan.get("order")=="paper" and order is not None and plan["atr_ratio"]<IDEAL_ATR:
+        cap=min(cap,89.9);reasons.append("atr_below_1.0")
+    if tr.get("stock_ma25_direction")==tr.get("sector_ma25_direction")=="down":
+        cap=min(cap,69.9);reasons.append("both_ma25_down")
+    sf=f.get("safety") or {}
+    if sf.get("data_quality_warning") is True or tr.get("sector_direction_status")=="estimated":
+        cap=min(cap,79.9);reasons.append("quality_warning_or_estimated_sector")
+    if sf.get("strategy_negated") is True:
+        cap=min(cap,59.9);reasons.append("strategy_negated")
+    if not directions:
+        reasons.append("trend_unconfirmed")
+    complete=not missing and directions
+    # A partial raw sum is not a capped full score; don't normalize or rank.
+    final=min(raw,cap) if complete else None
+    rank=next(l for cutoff,l in zip((90,80,70,60,50,0),LABELS) if final>=cutoff) if complete else None
+    eligible=(complete and plan.get("order")=="paper" and rank in ("S","A","B")
+              and "both_ma25_down" not in reasons and "strategy_negated" not in reasons)
+    decision="eligible" if eligible else "watch" if not complete and plan.get("order")=="paper" and cap>=70 else "skip"
+    return dict(model=V4_MODEL,score=final,raw_score=raw,max_score=maximum,components=parts,
+                weights=V4_WEIGHTS,chart_breakdown=chart,order_breakdown=order,
+                missing_components=missing,rank=rank,score_cap=cap,cap_reasons=reasons,
+                entry_decision=decision,bonus=0,official_publication_allowed=False)
+
+def score_v4(row,plan,market_score=None):
+    try:
+        return _score_v4(row,plan,market_score)
+    except (KeyError,TypeError,ValueError,OverflowError) as exc:
+        return dict(model=V4_MODEL,score=None,raw_score=None,max_score=0,
+                    components={k:None for k in V4_WEIGHTS},weights=V4_WEIGHTS,
+                    missing_components=list(V4_WEIGHTS),chart_breakdown=None,order_breakdown=None,
+                    rank=None,score_cap=None,cap_reasons=["unverified_source_evaluation"],
+                    entry_decision="skip",bonus=0,official_publication_allowed=False,detail=str(exc))
