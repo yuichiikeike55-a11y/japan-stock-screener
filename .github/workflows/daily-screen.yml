@@ -62,7 +62,7 @@ jobs:
         run: |
           set -euo pipefail
           cp -- .screener-source/{screener,sector_indices,market_data_runner,validate_screening_output}.py .
-          cp -- .screener-source/{phase_one,sector_breadth,test_phase_one,test_sector_recovery,trend_contract,test_trend_contract,order_optimizer,test_order_optimizer,market_internal,test_market_internal,gate_research,test_gate_research}.py .
+          cp -- .screener-source/{phase_one,sector_breadth,test_phase_one,test_sector_recovery,trend_contract,test_trend_contract,order_optimizer,test_order_optimizer,market_internal,test_market_internal,gate_research,test_gate_research,limit_depth_research,test_limit_depth_research}.py .
           mkdir -p market_data scripts
           cp -- .screener-source/market_data/*.py market_data/
           cp -- .screener-source/scripts/export_stock_json.py scripts/
@@ -183,7 +183,7 @@ jobs:
 
       - name: Check Python syntax
         run: |
-          python -m unittest test_phase_one test_sector_recovery test_trend_contract test_order_optimizer test_market_internal test_gate_research
+          python -m unittest test_phase_one test_sector_recovery test_trend_contract test_order_optimizer test_market_internal test_gate_research test_limit_depth_research
           python -m py_compile \
             market_data_runner.py \
             sector_indices.py \
