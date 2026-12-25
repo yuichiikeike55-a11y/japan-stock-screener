@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
+from limit_depth_research import variants as limit_variants, aggregate as limit_aggregate
 
 MODEL='frozen_order_gate_research_v1'
 SOURCE='strategy_volume_credit_v6'
@@ -83,11 +84,11 @@ def freeze(s,day,recorded,sessions,mode,provenance):
                 chart_confirmed=(ev.get('chart_breakdown') or {}).get('entry_confirmed') is True,
                 stock_direction=tr.get('stock_ma25_direction'),sector_direction=tr.get('sector_ma25_direction'),
                 missing_components=missing,score=ev.get('score'),rank=ev.get('rank'),
-                cap_reasons=ev.get('cap_reasons',[]),components=parts))
+                cap_reasons=ev.get('cap_reasons',[]),components=parts,limit_variants=limit_variants(prices,close)))
         if row['strategy'] not in seen: raise ValueError('missing selected strategy')
     return dict(model=MODEL,source_model=SOURCE,official_publication_allowed=False,mode=mode,
         base_date=base,strategy_day=day,generated_at=s['generated_at'],recorded_at=recorded,
-        source_ref=s['source_ref'],source_provenance=provenance,source_digest=digest(s),rows=result,excluded_unmatched=excluded)
+        source_ref=s['source_ref'],source_provenance=provenance,source_digest=digest(s),limit_depth_model='prospective_limit_depth_v1',rows=result,excluded_unmatched=excluded)
 
 def good_bar(v):
     return isinstance(v,(list,tuple)) and len(v)==5 and all(number(x) for x in v) and v[4]>0 and 0<v[2]<=min(v[0],v[3])<=max(v[0],v[3])<=v[1]
@@ -128,7 +129,11 @@ def review(frozen,bars,sessions,horizon,as_of):
                 if e['state']=='stop':
                     tail=series[e['day']:]; post[t]=dict(recovered_to_entry=(series[-1][3]>=e['entry'] if good_bar(series[-1]) else None),
                         later_target_hit=any(v[1]>=p[t] for v in tail if good_bar(v)) if tail and all(good_bar(v) for v in tail) else None)
-        rows.append(dict(**r,forward_pct=forward,outcomes=event,stop_followup=post))
+        depth={}
+        if frozen.get('limit_depth_model')=='prospective_limit_depth_v1':
+            for name,v in r.get('limit_variants',{}).items():
+                depth[name]={t:replay(v,series,t) if valid else {'state':'missing'} for t in TARGETS}
+        rows.append(dict(**r,forward_pct=forward,outcomes=event,stop_followup=post,limit_outcomes=depth))
     return dict(model=MODEL,strategy_day=day,end_date=dates[-1],horizon=horizon,official_publication_allowed=False,plan_digest=digest(frozen),rows=rows)
 
 def merge_review(old,new):
@@ -139,6 +144,9 @@ def merge_review(old,new):
         prev=a[(x['code'],x['strategy'])]
         for t,e in prev['outcomes'].items():
             if e['state']!='missing': x['outcomes'][t]=e
+        for name,events in prev.get('limit_outcomes',{}).items():
+            for t,e in events.items():
+                if e['state']!='missing': x['limit_outcomes'].setdefault(name,{})[t]=e
         if prev['forward_pct'] is not None: x['forward_pct']=prev['forward_pct']
         for t,p in prev['stop_followup'].items():
             for k,v in p.items():
@@ -181,7 +189,7 @@ def grouped(reviews,as_of):
                 buckets['confirmed_price_gate:'+k]=[(d,r) for d,r in passed if r['chart_confirmed']
                     and r['stock_direction'] in ('up','flat','down') and r['sector_direction'] in ('up','flat','down')
                     and not r['stock_direction']==r['sector_direction']=='down']
-            report.append(dict(horizon=h,scope=scope,strategy=st,cohorts={k:{t:stats(v,t) for t in TARGETS} for k,v in buckets.items()}))
+            report.append(dict(horizon=h,scope=scope,strategy=st,limit_depth=limit_aggregate(rows,TARGETS),cohorts={k:{t:stats(v,t) for t in TARGETS} for k,v in buckets.items()}))
     return dict(model=MODEL,as_of=as_of,official_publication_allowed=False,evaluation_status='paper_trial',review_count=len(reviews),variants=VARIANTS,groups=report,policy='price-gate-only counterfactual; never a promoted entry; fixed frozen prices; gross before costs; no weight updates',minimum_resolved=30,minimum_sessions=5)
 
 def read(path): return json.loads(path.read_text(encoding='utf8'))
