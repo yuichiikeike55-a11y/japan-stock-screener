@@ -4600,6 +4600,13 @@ def main():
     # 4. Metrics
     # ========================================================
 
+    if os.getenv("PHASE_ONE") == "1":
+        try:
+            from gate_research import capture_review_inputs
+            capture_review_inputs(price_data,base_date.strftime("%Y-%m-%d"))
+        except Exception as exc:
+            print(f"::warning::Research-only price capture unavailable: {exc}", flush=True)
+
     metrics, metric_failures = calculate_metrics(
         universe,
         price_data,
