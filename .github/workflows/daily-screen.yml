@@ -301,7 +301,7 @@ jobs:
           rm -f output/strategy_hits_latest.json \
             output/strategy_hits_provisional_latest.json \
             output/strategy_hits_diagnostic_latest.json
-          rm -f .phase_inputs.json .phase_expanded.json output/sector_breadth_latest.json
+          rm -f .phase_inputs.json .phase_expanded.json .gate_inputs.json output/sector_breadth_latest.json
           PHASE_ONE=1 python screener.py
 
 
@@ -735,6 +735,34 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: verified-order-gate-research
+          path: research/order_gate/performance_latest.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Review frozen paper plans when new screening is unavailable
+        id: gate_review_only
+        if: ${{ always() && !inputs.publish && inputs.official_base_85 && steps.date.outcome == 'success' && steps.paper_validation.outcome != 'success' }}
+        continue-on-error: true
+        env:
+          BASE_DATE: ${{ steps.date.outputs.base_date }}
+        run: |
+          set -euo pipefail
+          test -f .gate_inputs.json
+          python gate_research.py --review-only
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          doc=json.loads(Path("research/order_gate/performance_latest.json").read_text())
+          assert doc["official_publication_allowed"] is False
+          assert doc["as_of"]==os.environ["BASE_DATE"]
+          assert doc["research_run_mode"]=="review_only"
+          PY
+
+      - name: Upload review-only diagnostic without new ranking
+        if: ${{ always() && !inputs.publish && steps.gate_review_only.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: frozen-research-review-only
           path: research/order_gate/performance_latest.json
           if-no-files-found: error
           retention-days: 7
