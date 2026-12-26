@@ -57,4 +57,54 @@ class GateTests(unittest.TestCase):
             self.assertEqual(out['plan_count'],2);self.assertEqual(out['review_count'],1)
             self.assertEqual(out['groups'][0]['cohorts']['original_skip']['target1']['stop_pct'],100)
             saved=read(root/'plans'/f'{DAY}.json');self.assertEqual(saved['strategy_day'],DAY)
+class ReviewOnlyTests(unittest.TestCase):
+    def test_review_only_no_new_plan_or_rank(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); f=frozen(); path=root/'plans'/f'{DAY}.json'; write(path,f)
+            out=collect_reviews(root,dict(base_date=DAY,sessions=DATES,bars=bars([[100,104,94,98,1000]])),DAY,aware(DAY+'T16:00:00+09:00'))
+            self.assertEqual(out['research_run_mode'],'review_only')
+            self.assertEqual(out['plan_count'],1)
+            self.assertEqual(read(path),f)
+            self.assertEqual(out['groups'][0]['cohorts']['all']['target1']['stop_pct'],100)
+    def test_missing_is_not_zero_and_known_result_preserved(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); write(root/'plans'/f'{DAY}.json',frozen())
+            inputs=dict(base_date=DAY,sessions=DATES,bars={})
+            out=collect_reviews(root,inputs,DAY,aware(DAY+'T16:00:00+09:00'))
+            k=out['groups'][0]['cohorts']['all']['target1']
+            self.assertIsNone(k['opportunity_expectancy_pct']);self.assertEqual(k['missing'],1)
+            inputs['bars']=bars([[100,104,94,98,1000]])
+            collect_reviews(root,inputs,DAY,aware(DAY+'T17:00:00+09:00'))
+            inputs['bars']={}
+            out=collect_reviews(root,inputs,DAY,aware(DAY+'T18:00:00+09:00'))
+            self.assertEqual(out['groups'][0]['cohorts']['all']['target1']['stop_pct'],100)
+    def test_stale_or_intraday_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            self.assertRaises(ValueError,collect_reviews,root,dict(base_date=BASE,sessions=DATES,bars={}),DAY,aware(DAY+'T16:00:00+09:00'))
+            self.assertRaises(ValueError,collect_reviews,root,dict(base_date=DAY,sessions=DATES,bars={}),DAY,aware(DAY+'T14:00:00+09:00'))
+    def test_archive_persists_beyond_lookback(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); f=frozen(); write(root/'plans'/f'{DAY}.json',f)
+            collect_reviews(root,dict(base_date=DAY,sessions=DATES,bars=bars([[100,104,94,98,1000]])),DAY,aware(DAY+'T16:00:00+09:00'))
+            new='2027-05-10'; sessions=[new,'2027-05-11']
+            out=collect_reviews(root,dict(base_date=new,sessions=sessions,bars={}),new,aware(new+'T16:00:00+09:00'))
+            self.assertEqual(out['review_count'],1);self.assertEqual(out['groups'][0]['cohorts']['all']['target1']['stop_pct'],100)
+            p=root/'reviews'/f'{DAY}-1.json';v=read(p);v['plan_digest']='bad';write(p,v)
+            self.assertRaises(ValueError,collect_reviews,root,dict(base_date=new,sessions=sessions,bars={}),new,aware(new+'T16:00:00+09:00'))
+    def test_capture_only_frozen_codes_from_same_job(self):
+        import pandas as pd
+        import sys,types
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); write(root/'plans'/f'{DAY}.json',frozen())
+            frame=pd.DataFrame([[102,104,100,102,1000],[100,105,98,104,1000],[100,105,98,104,1000]],columns=['Open','High','Low','Close','Volume'],index=pd.DatetimeIndex([BASE,DAY,DATES[2]]))
+            xcals=types.SimpleNamespace(get_calendar=lambda name:types.SimpleNamespace(sessions_in_range=lambda a,b:pd.DatetimeIndex(DATES)))
+            with patch.dict(sys.modules,{'exchange_calendars':xcals}):
+                path=root/'inputs.json';capture_review_inputs({'1234.T':frame,'9999.T':frame},DAY,path,root)
+            doc=read(path)
+            self.assertEqual(doc['source'],'same_job_stock_download_review_only')
+            self.assertEqual(set(doc['bars']),{'1234'})
+            self.assertEqual(set(doc['bars']['1234']),{BASE,DAY})
+
 if __name__=='__main__': unittest.main()
