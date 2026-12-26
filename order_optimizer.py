@@ -339,6 +339,61 @@ def resistance_map(window, atr, peaks):
     return sorted(result,key=lambda x:(x["level"],not x["blocking"],x["kind"]))
 
 
+STRATEGY_ENTRY_MODEL = "strategy_observed_entry_v1"
+STRATEGY_ENTRY_WIDE_MODEL = "strategy_observed_entry_wide_v1"
+# Predeclared *maximum extension*; no synthetic buy at an ATR offset.
+STRATEGY_ENTRY_EXTENSIONS = {"25MA_pullback":.25,"reacceleration_pullback":.50,
+                             "initial_breakout_pullback":.50,"volume_initial_catch":.50}
+
+
+STRATEGY_ENTRY_WIDE_EXTENSIONS = {"25MA_pullback":.60,"reacceleration_pullback":.75,
+                                  "initial_breakout_pullback":.75,"volume_initial_catch":.75}
+
+
+def strategy_entry_evidence(row,window,atr,ceiling,wide=False):
+    """Only actual completed-candle supports (or confirmed range retest).
+    The extension above the old basis is a cap, not a proposed price.
+    """
+    m=row["metrics"]; st=row["primary_strategy"]; close=m["close"]; ma25=m["ma25"]
+    if not valid_window(row,window,atr) or not screen_match(m,st)["matched"]:
+        return []
+    extension=(STRATEGY_ENTRY_WIDE_EXTENSIONS if wide else STRATEGY_ENTRY_EXTENSIONS)[st]
+    model=STRATEGY_ENTRY_WIDE_MODEL if wide else STRATEGY_ENTRY_MODEL
+    cap=ceiling+extension*atr
+    candidates=[]
+    if st=="initial_breakout_pullback":
+        z=_breakout_structure(window,atr)
+        if z["breakout_confirmed"] and z["retest_confirmed"] and z["range_compact"] and z["near_range_upper"]:
+            level=z["level"]
+            candidates=[(i,b[2],"confirmed_range_retest_low") for i,b in enumerate(window)
+                        if i>z["breakout_index"] and level<=b[2]<=level+.25*atr and b[3]>=level]
+    elif st=="volume_initial_catch":
+        if close>window[-2][3] and window[-1][4]>=1.2*window[-2][4]:
+            candidates=[(19,window[-1][2],"volume_expansion_session_low")]
+    elif st=="reacceleration_pullback":
+        if close>window[-2][3]:
+            candidates=[(i,window[i][2],"reacceleration_recent_low") for i in (18,19)]
+    elif st=="25MA_pullback":
+        candidates=[(i,window[i][2],"ma25_reaction_low") for i in (18,19)
+                    if ma25<=window[i][2]<=ma25+extension*atr]
+    out=[]
+    for i,anchor,kind in candidates:
+        # Must see a completed recovery away from the observed low.
+        bar=window[i]
+        if not (window[i][3]>=bar[2]+.15*atr and ma25<=anchor<close):
+            continue
+        b=tick_floor(anchor)
+        if not (ceiling<b<=cap and ma25<=b<close and close-b<=2*atr):
+            continue
+        if st=="initial_breakout_pullback" and b<z["level"]:
+            continue
+        out.append(dict(kind=kind,bar_index=i,entry_anchor=anchor,entry_price=b,
+                        old_ceiling=ceiling,extension_cap=cap,
+                        extension_atr=(b-ceiling)/atr,model=model,
+                        official_publication_allowed=False))
+    return out
+
+
 ROLE_REVERSAL_MODEL = "confirmed_resistance_retest_v1"
 ROLE_CLOSE_MARGIN_ATR = .10
 ROLE_RETEST_BAND_ATR = .15
@@ -532,12 +587,21 @@ def plan_role_reversal_trial(row, atr, window=None):
     return _plan_with_diagnostics(row,atr,window,True)
 
 
-def _plan_with_diagnostics(row,atr,window,role_trial):
+def plan_strategy_entry_trial(row,atr,window=None):
+    """One-factor shadow: add strategy-specific observed entries only."""
+    return _plan_with_diagnostics(row,atr,window,False,"strategy_entry")
+
+
+def plan_strategy_entry_wide_trial(row,atr,window=None):
+    return _plan_with_diagnostics(row,atr,window,False,"strategy_entry_wide")
+
+
+def _plan_with_diagnostics(row,atr,window,role_trial,strategy_trial=False):
     stages = dict(entries_total=0, entries_in_bounds=0, entries_with_target1=0,
                   entries_with_target2=0, anchored_stop_variants=0,
                   stop_variants_within_max_atr=0)
     pairs, bounds = set(), {}
-    plan = _plan_v3(row, atr, window, stages, pairs, bounds, role_trial)
+    plan = _plan_v3(row, atr, window, stages, pairs, bounds, role_trial,strategy_trial)
     try:
         diagnostic = _price_search_diagnostic(plan, stages, pairs, bounds)
     except (ValueError, TypeError, KeyError, OverflowError, ZeroDivisionError):
@@ -550,10 +614,14 @@ def _plan_with_diagnostics(row,atr,window,role_trial):
                                               evidence=[],entry_variants_in_bounds=0,
                                               added_candidates=0,added_eligible_candidates=0,
                                               status="not_evaluated"))
+    if strategy_trial:
+        plan.setdefault(strategy_trial,dict(model=(STRATEGY_ENTRY_WIDE_MODEL if strategy_trial=="strategy_entry_wide" else STRATEGY_ENTRY_MODEL),official_publication_allowed=False,
+                                               status="not_evaluated",evidence=[],added_candidates=0,
+                                               added_eligible_candidates=0))
     return plan
 
 
-def _plan_v3(row, atr, window, stages, pairs, bounds, role_trial=False):
+def _plan_v3(row, atr, window, stages, pairs, bounds, role_trial=False,strategy_trial=False):
     """Wider anchored search; same ATR and RR gates. Paper only."""
     out=dict(model=V3_MODEL,order="skip",atr14=atr if number(atr,True) else None,
              order_fit=None,candidate_count=0,eligible_count=0,official_publication_allowed=False)
@@ -636,9 +704,24 @@ def _plan_v3(row, atr, window, stages, pairs, bounds, role_trial=False):
                 b=key[0]
                 e["entry_in_bounds"]=(0<b<=ceiling and b>=floor and close-b<=2*atr
                                        and (strategy!="initial_breakout_pullback" or b>=m["ma25"]))
+        strategy_entries={}
+        strategy_info=None
+        if strategy_trial:
+            wide=strategy_trial=="strategy_entry_wide"
+            evidence=strategy_entry_evidence(row,window,atr,ceiling,wide)
+            strategy_info=dict(model=STRATEGY_ENTRY_WIDE_MODEL if wide else STRATEGY_ENTRY_MODEL,official_publication_allowed=False,
+                               evidence=evidence,added_candidates=0,added_eligible_candidates=0,
+                               status="evaluated")
+            out[strategy_trial]=strategy_info
+            for e in evidence:
+                strategy_entries[(e["entry_price"],e["kind"],e["entry_anchor"])]=e
+            unique_entries+=sorted(strategy_entries)
+            if strategy_entries:
+                bounds["ceiling"]=max(ceiling,max(k[0] for k in strategy_entries))
         stages["entries_total"]=len(unique_entries)
         for b,ek,ea in unique_entries:
-            if not 0<b<=ceiling or b<floor or close-b>2*atr:
+            strategy_anchor=strategy_entries.get((b,ek,ea))
+            if not 0<b<close or (strategy_anchor is None and (b>ceiling or b<floor)) or close-b>2*atr:
                 continue
             if strategy=="initial_breakout_pullback" and b<m["ma25"]:
                 continue
@@ -699,6 +782,10 @@ def _plan_v3(row, atr, window, stages, pairs, bounds, role_trial=False):
                     p["confirmed_role_reversal"]=role.copy()
                     role_info["added_candidates"]+=1
                     role_info["added_eligible_candidates"]+=int(eligible)
+                if strategy_anchor is not None and key not in candidates:
+                    p["strategy_entry_evidence"]=strategy_anchor.copy()
+                    strategy_info["added_candidates"]+=1
+                    strategy_info["added_eligible_candidates"]+=int(eligible)
                 candidates.setdefault(key,p)
         out["candidate_count"]=len(candidates)
         out["eligible_count"]=sum(p["order"]=="paper" for p in candidates.values())
@@ -1367,14 +1454,28 @@ def evaluate_v6_strategies(row,atr,window,v5_result,credit=None):
         old=v5_result
         best=dict(strategy=old["strategy"],plan=old["plan"],
                   evaluation=score_v6(dict(row,primary_strategy=old["strategy"]),old["plan"],window,atr,old["evaluation"],credit))
+    research=_compare_entry_shadow(row,atr,window,alternatives,credit,
+                                   plan_role_reversal_trial,ROLE_REVERSAL_MODEL)
+    price_research=_compare_entry_shadow(row,atr,window,alternatives,credit,
+                                         plan_strategy_entry_trial,STRATEGY_ENTRY_MODEL)
+    wide_research=_compare_entry_shadow(row,atr,window,alternatives,credit,
+                                       plan_strategy_entry_wide_trial,STRATEGY_ENTRY_WIDE_MODEL)
+    return dict(**best,matched_strategies=v5_result["matched_strategies"],
+                screen_contracts=v5_result["screen_contracts"],alternatives=alternatives,
+                role_reversal_research=dict(model=ROLE_REVERSAL_MODEL,official_publication_allowed=False,
+                                            alternatives=research),
+                strategy_entry_research=dict(model=STRATEGY_ENTRY_MODEL,official_publication_allowed=False,
+                                              alternatives=price_research),
+                strategy_entry_wide_research=dict(model=STRATEGY_ENTRY_WIDE_MODEL,official_publication_allowed=False,
+                                                   alternatives=wide_research))
+
+
+def _compare_entry_shadow(row,atr,window,alternatives,credit,planner,model):
     research=[]
     for original in alternatives:
         candidate=dict(row,primary_strategy=original["strategy"])
-        trial=plan_role_reversal_trial(candidate,atr,window)
+        trial=planner(candidate,atr,window)
         baseline=original["plan"]
-        # If the order is unchanged, reuse the exact original evaluation.
-        # Otherwise carry the same resolved market input (including missing)
-        # rather than silently using the row's default market score.
         keys=("order","buy","stop","target1","target2","reason","order_fit")
         if all(trial.get(k)==baseline.get(k) for k in keys):
             trial_ev=original["evaluation"]
@@ -1383,13 +1484,10 @@ def evaluate_v6_strategies(row,atr,window,v5_result,credit=None):
             trial_v5=score_v5(candidate,trial,window,atr,
                               market*15/10 if number(market) else -1)
             trial_ev=score_v6(candidate,trial,window,atr,trial_v5,credit)
-        research.append(dict(strategy=original["strategy"],model=ROLE_REVERSAL_MODEL,
+        research.append(dict(strategy=original["strategy"],model=model,
             official_publication_allowed=False,baseline_price_eligible=baseline["order"]=="paper",
             baseline_decision=original["evaluation"]["entry_decision"],
             baseline_candidate_count=baseline["candidate_count"],
             price_eligible=trial["order"]=="paper",trial_decision=trial_ev["entry_decision"],
             plan=trial,evaluation=trial_ev))
-    return dict(**best,matched_strategies=v5_result["matched_strategies"],
-                screen_contracts=v5_result["screen_contracts"],alternatives=alternatives,
-                role_reversal_research=dict(model=ROLE_REVERSAL_MODEL,official_publication_allowed=False,
-                                            alternatives=research))
+    return research

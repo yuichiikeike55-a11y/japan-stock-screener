@@ -53,6 +53,115 @@ def plan_data(p):
     if p['order']=='skip' and p.get('reason') not in ('atr_below_0.75','rr1_below_1.5','atr_below_0.75,rr1_below_1.5'): return None
     return dict(buy=b,stop=s,target1=t,target2=u,atr14=a,atr_ratio=at,rr1=rr,rr2=rr2,order=p['order'])
 
+SHADOW_MODELS={
+    "strategy_entry":("strategy_entry_research","strategy_observed_entry_v1"),
+    "strategy_entry_wide":("strategy_entry_wide_research","strategy_observed_entry_wide_v1"),
+    "role_reversal":("role_reversal_research","confirmed_resistance_retest_v1"),
+}
+ADJUSTMENT_POLICY=dict(lookback_signal_sessions=20,review_every_new_sessions=5,
+    primary_horizon=3,minimum_paired=30,minimum_sessions=5,minimum_fills_each=10,
+    hypothetical_cost_pct=.10,minimum_net_delta_pct=.05,
+    max_stop_rate_increase_pp=5,max_fill_rate_decrease_pp=10,
+    official_publication_allowed=False,auto_apply=False)
+
+
+def frozen_shadows(row,st,baseline,ev,close):
+    """Freeze only contemporaneous validated comparisons. No old-plan backfill."""
+    out={}
+    for name,(field,model) in SHADOW_MODELS.items():
+        if field not in row: continue
+        unknown=dict(model=model,status="unavailable",official_publication_allowed=False)
+        out[name]=unknown
+        try:
+            block=row[field]
+            if block["model"]!=model or block["official_publication_allowed"] is not False:
+                continue
+            matched=[a for a in block["alternatives"] if a["strategy"]==st]
+            if len(matched)!=1: continue
+            a=matched[0];p=a["plan"];e=a["evaluation"]
+            if (a["model"]!=model or a["official_publication_allowed"] is not False
+                or p.get("official_publication_allowed") is not False
+                or p.get(name,{}).get("status")!="evaluated"
+                or e.get("model")!=SOURCE or e.get("official_publication_allowed") is not False
+                or e.get("weights")!=ev["weights"] or e.get("screen_contract")!=ev["screen_contract"]
+                or e.get("chart_breakdown")!=ev.get("chart_breakdown")
+                or any(e["components"].get(k)!=ev["components"].get(k)
+                       for k in ("chart","sector","market","credit"))
+                or a["baseline_decision"]!=ev["entry_decision"]
+                or a["baseline_price_eligible"]!=(baseline.get("order")=="paper")
+                or a["trial_decision"]!=e["entry_decision"] or a["price_eligible"]!=(p.get("order")=="paper")):
+                continue
+            base,trial=plan_data(baseline),plan_data(p)
+            if any(v is not None and v["buy"]>=close for v in (base,trial)): continue
+            # A true no-combination is observed no order, not missing input.
+            if any(v is None and q.get("reason")!="no_anchored_price_combination"
+                   for v,q in ((base,baseline),(trial,p))): continue
+            if p["order"]=="paper" and trial is None: continue
+            decision=e["entry_decision"]
+            if decision not in ("eligible","watch","skip"): continue
+            if decision=="eligible" and (p["order"]!="paper" or e.get("rank") not in ("S","A","B")
+                    or (e.get("chart_breakdown") or {}).get("entry_confirmed") is not True): continue
+            out[name]=dict(model=model,status="observed",official_publication_allowed=False,
+                           price=trial,decision=decision,
+                           changed=base!=trial,reason=p.get("reason"))
+        except (KeyError,TypeError,ValueError,AttributeError):
+            continue
+    return out
+
+
+def shadow_comparison(rows,name,target,scope):
+    """Same opportunity denominator, no trade = zero only for known skip.
+    Missing/ambiguous outcomes exclude both sides. Never optimize on old data.
+    """
+    paired=[];missing=ambiguous=known=0;unavailable=0
+    for day,r in rows:
+        v=r.get("shadow_variants",{}).get(name)
+        if not v or v.get("status")!="observed":
+            unavailable+=1;continue
+        baseline,trial=r.get("price"),v.get("price")
+        use_a=bool(baseline and baseline["order"]=="paper")
+        use_b=bool(trial and trial["order"]=="paper")
+        if scope=="entry_decision":
+            use_a=use_a and r["original_decision"]=="eligible"
+            use_b=use_b and v["decision"]=="eligible"
+        if not (use_a or use_b): continue
+        # Compare policy changes, not days when both policies do the same.
+        if use_a==use_b and baseline==trial: continue
+        known+=1
+        a=r["outcomes"].get(target,{"state":"missing"}) if use_a else {"state":"no_order"}
+        b=r.get("shadow_outcomes",{}).get(name,{}).get(target,{"state":"missing"}) if use_b else {"state":"no_order"}
+        states={a["state"],b["state"]}
+        if "missing" in states: missing+=1;continue
+        if "ambiguous" in states: ambiguous+=1;continue
+        if not states<=RESOLVED|{"no_order","unfilled","gap_below_stop"}:
+            raise ValueError("unknown shadow outcome")
+        paired.append((day,a,b))
+    def side(i):
+        events=[p[i] for p in paired]
+        filled=[e for e in events if e["state"] in RESOLVED]
+        def pct(x,n):return round(100*x/n,2) if n else None
+        net=[e["return_pct"]-ADJUSTMENT_POLICY["hypothetical_cost_pct"] if e["state"] in RESOLVED else 0 for e in events]
+        raw=[e["return_pct"] if e["state"] in RESOLVED else 0 for e in events]
+        return dict(fills=len(filled),no_order=sum(e["state"]=="no_order" for e in events),
+                    fill_pct=pct(len(filled),len(events)),stop_pct=pct(sum(e["state"]=="stop" for e in filled),len(filled)),
+                    win_pct=pct(sum(e["return_pct"]>0 for e in filled),len(filled)),
+                    opportunity_pct=round(statistics.mean(raw),4) if raw else None,
+                    net_opportunity_pct=round(statistics.mean(net),4) if net else None)
+    a,b=side(1),side(2);n=len(paired);days=len(set(p[0] for p in paired));pol=ADJUSTMENT_POLICY
+    delta=round(b["net_opportunity_pct"]-a["net_opportunity_pct"],4) if n else None
+    ready=n>=pol["minimum_paired"] and days>=pol["minimum_sessions"] and min(a["fills"],b["fills"])>=pol["minimum_fills_each"]
+    status="insufficient_evidence"
+    if ready:
+        improvement=(delta>=pol["minimum_net_delta_pct"] and
+                     b["stop_pct"]<=a["stop_pct"]+pol["max_stop_rate_increase_pp"] and
+                     b["fill_pct"]>=a["fill_pct"]-pol["max_fill_rate_decrease_pp"])
+        status="candidate_for_forward_validation" if improvement else "retain_baseline"
+    return dict(changed_opportunities=known,paired=n,paired_sessions=days,missing_pairs=missing,
+                ambiguous_pairs=ambiguous,unavailable_rows=unavailable,baseline=a,alternative=b,
+                net_opportunity_delta_pct=delta,comparison_ready=ready,review_status=status,
+                official_publication_allowed=False,auto_apply=False)
+
+
 def freeze(s,day,recorded,sessions,mode,provenance):
     if mode not in ('morning','evening') or s.get('model')!=SOURCE or s.get('evaluation_status')!='paper_trial' or s.get('official_publication_allowed') is not False or not re.fullmatch(r'[0-9a-f]{40}',s.get('source_ref','')): raise ValueError('unverified v6 source')
     base=s['base_date']; window(base,day,s['generated_at'],recorded,sessions)
@@ -85,6 +194,8 @@ def freeze(s,day,recorded,sessions,mode,provenance):
                 stock_direction=tr.get('stock_ma25_direction'),sector_direction=tr.get('sector_ma25_direction'),
                 missing_components=missing,score=ev.get('score'),rank=ev.get('rank'),
                 cap_reasons=ev.get('cap_reasons',[]),components=parts,limit_variants=limit_variants(prices,close)))
+            shadows=frozen_shadows(row,st,p,ev,close)
+            if shadows: result[-1]["shadow_variants"]=shadows
         if row['strategy'] not in seen: raise ValueError('missing selected strategy')
     return dict(model=MODEL,source_model=SOURCE,official_publication_allowed=False,mode=mode,
         base_date=base,strategy_day=day,generated_at=s['generated_at'],recorded_at=recorded,
@@ -134,6 +245,12 @@ def review(frozen,bars,sessions,horizon,as_of):
             for name,v in r.get('limit_variants',{}).items():
                 depth[name]={t:replay(v,series,t) if valid else {'state':'missing'} for t in TARGETS}
         rows.append(dict(**r,forward_pct=forward,outcomes=event,stop_followup=post,limit_outcomes=depth))
+        if r.get("shadow_variants"):
+            rows[-1]["shadow_outcomes"]={}
+            for name,v in r["shadow_variants"].items():
+                p=v.get("price")
+                if v.get("status")=="observed" and p and p["order"]=="paper":
+                    rows[-1]["shadow_outcomes"][name]={t:replay(p,series,t) if valid else {"state":"missing"} for t in TARGETS}
     return dict(model=MODEL,strategy_day=day,end_date=dates[-1],horizon=horizon,official_publication_allowed=False,plan_digest=digest(frozen),rows=rows)
 
 def merge_review(old,new):
@@ -147,6 +264,9 @@ def merge_review(old,new):
         for name,events in prev.get('limit_outcomes',{}).items():
             for t,e in events.items():
                 if e['state']!='missing': x['limit_outcomes'].setdefault(name,{})[t]=e
+        for name,events in prev.get("shadow_outcomes",{}).items():
+            for t,e in events.items():
+                if e["state"]!="missing": x.setdefault("shadow_outcomes",{}).setdefault(name,{})[t]=e
         if prev['forward_pct'] is not None: x['forward_pct']=prev['forward_pct']
         for t,p in prev['stop_followup'].items():
             for k,v in p.items():
@@ -189,8 +309,13 @@ def grouped(reviews,as_of):
                 buckets['confirmed_price_gate:'+k]=[(d,r) for d,r in passed if r['chart_confirmed']
                     and r['stock_direction'] in ('up','flat','down') and r['sector_direction'] in ('up','flat','down')
                     and not r['stock_direction']==r['sector_direction']=='down']
-            report.append(dict(horizon=h,scope=scope,strategy=st,limit_depth=limit_aggregate(rows,TARGETS),cohorts={k:{t:stats(v,t) for t in TARGETS} for k,v in buckets.items()}))
-    return dict(model=MODEL,as_of=as_of,official_publication_allowed=False,evaluation_status='paper_trial',review_count=len(reviews),variants=VARIANTS,groups=report,policy='price-gate-only counterfactual; never a promoted entry; fixed frozen prices; gross before costs; no weight updates',minimum_resolved=30,minimum_sessions=5)
+            last_days=set(sorted({d["strategy_day"] for d in reviews if d["horizon"]==h})[-ADJUSTMENT_POLICY["lookback_signal_sessions"]:])
+            recent=[(d,r) for d,r in rows if d in last_days]
+            shadows={name:{policy:{t:shadow_comparison(recent,name,t,policy) for t in TARGETS}
+                           for policy in ("price_gate","entry_decision")} for name in SHADOW_MODELS}
+            report.append(dict(horizon=h,scope=scope,strategy=st,limit_depth=limit_aggregate(rows,TARGETS),
+                               entry_adjustment=shadows,cohorts={k:{t:stats(v,t) for t in TARGETS} for k,v in buckets.items()}))
+    return dict(model=MODEL,as_of=as_of,official_publication_allowed=False,evaluation_status='paper_trial',review_count=len(reviews),variants=VARIANTS,groups=report,policy='price-gate-only counterfactual; never a promoted entry; fixed frozen prices; gross before costs; no weight updates',minimum_resolved=30,minimum_sessions=5,entry_adjustment_policy=ADJUSTMENT_POLICY)
 
 def read(path): return json.loads(path.read_text(encoding='utf8'))
 def write(path,payload):

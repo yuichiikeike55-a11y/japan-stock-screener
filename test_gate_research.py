@@ -57,4 +57,68 @@ class GateTests(unittest.TestCase):
             self.assertEqual(out['plan_count'],2);self.assertEqual(out['review_count'],1)
             self.assertEqual(out['groups'][0]['cohorts']['original_skip']['target1']['stop_pct'],100)
             saved=read(root/'plans'/f'{DAY}.json');self.assertEqual(saved['strategy_day'],DAY)
+class EntryAdjustmentTests(unittest.TestCase):
+    def source_with_shadow(self):
+        s=source();r=s["results"][0];a=r["alternatives"][0]
+        p=copy.deepcopy(a["plan"]);e=copy.deepcopy(a["evaluation"])
+        p.update(stop=92,target1=115,target2=120,risk=8,atr_ratio=.8,rr1=1.875,rr2=2.5,
+                 order="paper",reason="",stop_anchor=93,target1_anchor=116,
+                 strategy_entry={"status":"evaluated"})
+        e["components"]["order_fit"]=25
+        v=dict(strategy=a["strategy"],model="strategy_observed_entry_v1",official_publication_allowed=False,
+               baseline_decision="skip",baseline_price_eligible=False,trial_decision="skip",
+               price_eligible=True,plan=p,evaluation=e)
+        r["strategy_entry_research"]=dict(model="strategy_observed_entry_v1",
+                                            official_publication_allowed=False,alternatives=[v])
+        return s
+
+    def test_prospective_shadow_observed_and_no_order_not_missing(self):
+        f=frozen(self.source_with_shadow());r=f["rows"][0]
+        self.assertEqual(r["shadow_variants"]["strategy_entry"]["status"],"observed")
+        self.assertEqual(r["price"]["order"],"skip")
+        d=review(f,bars([[102,108,99,105,1000]]),DATES,1,DAY)
+        row=d["rows"][0]
+        x=shadow_comparison([(DAY,row)],"strategy_entry","target1","price_gate")
+        self.assertEqual(x["paired"],1)
+        self.assertEqual(x["baseline"]["no_order"],1)
+        self.assertEqual(x["baseline"]["opportunity_pct"],0)
+        self.assertEqual(x["alternative"]["opportunity_pct"],5)
+        self.assertEqual(x["net_opportunity_delta_pct"],4.9)
+        self.assertFalse(x["comparison_ready"])
+        self.assertFalse(x["auto_apply"])
+        self.assertEqual(shadow_comparison([(DAY,row)],"strategy_entry","target1","entry_decision")["paired"],0)
+
+    def test_old_frozen_not_backfilled_and_invalid_shadow_fails_closed(self):
+        d=review(frozen(),bars([[102,108,99,105,1000]]),DATES,1,DAY)
+        self.assertNotIn("shadow_outcomes",d["rows"][0])
+        s=self.source_with_shadow()
+        s["results"][0]["strategy_entry_research"]["alternatives"][0]["evaluation"]["components"]["market"]=5
+        self.assertEqual(frozen(s)["rows"][0]["shadow_variants"]["strategy_entry"]["status"],"unavailable")
+
+    def test_missing_ambiguous_and_immutable(self):
+        f=frozen(self.source_with_shadow())
+        missing=review(f,{},DATES,1,DAY)
+        self.assertEqual(shadow_comparison([(DAY,missing["rows"][0])],"strategy_entry","target1","price_gate")["missing_pairs"],1)
+        d=review(f,bars([[102,116,91,105,1000]]),DATES,1,DAY)
+        self.assertEqual(shadow_comparison([(DAY,d["rows"][0])],"strategy_entry","target1","price_gate")["ambiguous_pairs"],1)
+        later=review(f,bars([[102,108,99,105,1000]]),DATES,1,DAY)
+        merged=merge_review(d,later)
+        self.assertEqual(merged["rows"][0]["shadow_outcomes"]["strategy_entry"]["target1"]["state"],"ambiguous")
+
+    def test_thresholds_and_no_auto_application(self):
+        def pair(day,i):
+            a=dict(state="mark",return_pct=.3)
+            b=dict(state="mark",return_pct=.6)
+            return (day,dict(price={"order":"paper","buy":100},
+                original_decision="eligible",outcomes={"target1":a},
+                shadow_variants={"strategy_entry":{"status":"observed","price":{"order":"paper","buy":101},"decision":"eligible"}},
+                shadow_outcomes={"strategy_entry":{"target1":b}}))
+        rows=[pair(str(i//6),i) for i in range(30)]
+        x=shadow_comparison(rows,"strategy_entry","target1","price_gate")
+        self.assertTrue(x["comparison_ready"])
+        self.assertEqual(x["review_status"],"candidate_for_forward_validation")
+        self.assertFalse(x["auto_apply"])
+        self.assertFalse(shadow_comparison(rows[:-1],"strategy_entry","target1","price_gate")["comparison_ready"])
+
+
 if __name__=='__main__': unittest.main()
