@@ -551,5 +551,120 @@ class PriceFeasibility(unittest.TestCase):
             self.assertNotIn("selected_pair",d)
 
 
+class RoleReversalResearch(unittest.TestCase):
+    @staticmethod
+    def fixture():
+        w=[[1989,1993,1985,1990,1000] for _ in range(20)]
+        w[3]=[1990,2040,1988,1991,1000]
+        w[7]=[1990,2000,1988,1993,1000]
+        w[9]=[1990,1994,1986,1989,1000]
+        w[11]=[1990,1993,1985,1991,1000]
+        w[12:]=[[1990,2005,1989,2004,1000],[2004,2007,2003,2006,1000],
+                [2006,2008,2000,2006,1000],[2006,2010,2005,2009,1000],
+                [2009,2013,2008,2012,1000],[2012,2014,2011,2013,1000],
+                [2013,2016,2012,2015,1000],[2014,2014,2012,2013,1000]]
+        a=sum(max(b[1],p[3])-min(b[2],p[3]) for p,b in zip(w[-15:],w[-14:]))/14
+        r=sample();m=r["metrics"];m.pop("daily_volume_profile")
+        m.update(close=w[-1][3],low=w[-1][2],previous_low=w[-2][2],
+                 low20=min(b[2] for b in w),high20=max(b[1] for b in w),
+                 high52=2070,ma25=2002,ma5=2010)
+        return r,w,a
+
+    @staticmethod
+    def evidence(w,a,kind="confirmed_daily_pivot_high"):
+        return resistance_retest_evidence(w,a,[dict(level=2000,kind=kind,strength="strong")])[0]
+
+    def test_confirmed_retest_adds_anchored_candidate_not_fake_target(self):
+        r,w,a=self.fixture()
+        saved=copy.deepcopy(r)
+        base=plan_v3(r,a,w)
+        trial=plan_role_reversal_trial(r,a,w)
+        self.assertEqual(base["order"],"skip")
+        self.assertEqual(trial["order"],"paper")
+        self.assertEqual((trial["buy"],trial["stop"],trial["target1"]),(2000,1990,2039))
+        self.assertEqual(trial["entry_kind"],"confirmed_role_reversal_support")
+        e=trial["confirmed_role_reversal"]
+        self.assertEqual(e["formation_indices"],[7])
+        self.assertEqual(e["breakout_indices"],[12,13])
+        self.assertEqual(e["retest_index"],14)
+        self.assertEqual(e["followthrough_index"],15)
+        self.assertGreaterEqual(trial["buy"],e["level"])
+        self.assertLess(trial["stop"],e["stop_anchor"])
+        self.assertEqual(trial["role_reversal"]["added_eligible_candidates"],1)
+        self.assertTrue(MIN_ATR<=trial["atr_ratio"]<=MAX_ATR)
+        self.assertGreaterEqual(trial["rr1"],MIN_RR)
+        self.assertTrue(all(not x["blocking"] or x["level"]<=trial["buy"]
+                            or below(x["level"])>=trial["target1"] for x in trial["resistance_evidence"]))
+        self.assertFalse(trial["official_publication_allowed"])
+        self.assertEqual(r,saved)
+        self.assertEqual(plan_v3(r,a,w),base)
+
+    def test_no_future_confirmation_or_retest_on_breakout_candle(self):
+        r,w,a=self.fixture()
+        w[14][2]=2005
+        self.assertEqual(self.evidence(w,a)["status"],"no_completed_retest_and_followthrough")
+        w[-1][2]=2000
+        self.assertEqual(self.evidence(w,a)["status"],"no_completed_retest_and_followthrough")
+
+    def test_failed_retest_not_reclassified(self):
+        r,w,a=self.fixture()
+        w[16][2]=1997
+        self.assertEqual(self.evidence(w,a)["status"],"support_breached_after_breakout")
+        w[-1]=[1997,2000,1996,1998,1000]
+        self.assertEqual(self.evidence(w,a)["status"],"no_confirmed_breakout")
+
+    def test_no_historical_formation(self):
+        r,w,a=self.fixture()
+        w[7][1]=1997
+        self.assertEqual(self.evidence(w,a)["status"],"resistance_not_verified_before_breakout")
+
+    def test_estimated_volume_band_requires_two_actual_separated_rejections(self):
+        r,w,a=self.fixture()
+        self.assertEqual(self.evidence(w,a,"estimated_volume_resistance")["status"],
+                         "resistance_not_verified_before_breakout")
+        w[10]=[1990,2000,1989,1995,1000]
+        self.assertEqual(self.evidence(w,a,"estimated_volume_resistance")["status"],"confirmed_support")
+
+    def test_limit_below_reclaimed_support_keeps_resistance(self):
+        r,w,a=self.fixture()
+        r["metrics"]["ma25"]=1999
+        p=plan_role_reversal_trial(r,a,w)
+        d=p["role_reversal"]
+        self.assertEqual(d["entry_variants_in_bounds"],0)
+        self.assertEqual(d["added_candidates"],0)
+        self.assertTrue(any(x["level"]==2000 and x["blocking"] for x in p["resistance_evidence"]))
+        self.assertIsNone(p.get("confirmed_role_reversal"))
+
+    def test_invalid_window_or_negation_cannot_produce_candidate(self):
+        r,w,a=self.fixture()
+        for bars in (w[:-1],None):
+            p=plan_role_reversal_trial(r,a,bars)
+            self.assertEqual(p["order"],"skip")
+            self.assertEqual(p["role_reversal"]["status"],"not_evaluated")
+        r["final_evaluation"]["safety"]["strategy_negated"]=True
+        self.assertEqual(plan_role_reversal_trial(r,a,w)["reason"],"strategy_negated")
+
+    def test_v6_shadow_does_not_change_baseline_or_market(self):
+        r,w,a=self.fixture()
+        r["metrics"].update(high52_gap_pct=-4,avg_turnover_5d=2e9,
+            volume_ratio_20d=1.5,ma5_gap_pct=.2,ma25_gap_pct=.5,
+            volume_ratio_prev=1.4,volume=2e6,rsi14=52,ma25_direction="up",
+            ma75=1900,previous_close=w[-2][3],high=w[-1][1],
+            touched_ma25=True,recovered_ma25=True)
+        old=evaluate_v5_strategies(r,a,w,market_score=7.5)
+        out=evaluate_v6_strategies(r,a,w,old)
+        self.assertTrue(out["alternatives"])
+        shadow=out["role_reversal_research"]
+        self.assertFalse(shadow["official_publication_allowed"])
+        self.assertEqual(len(shadow["alternatives"]),len(out["alternatives"]))
+        for i,base in enumerate(out["alternatives"]):
+            self.assertEqual(base["plan"],old["alternatives"][i]["plan"])
+            self.assertEqual(base["evaluation"]["components"]["market"],5)
+            tr=shadow["alternatives"][i]
+            self.assertEqual(tr["evaluation"]["components"]["market"],5)
+            self.assertFalse(tr["official_publication_allowed"])
+            self.assertFalse(tr["evaluation"]["official_publication_allowed"])
+
+
 if __name__=="__main__":
     unittest.main()
