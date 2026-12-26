@@ -204,24 +204,84 @@ def run(root,snapshot,inputs,day,now,mode):
     if aware(current)<aware(next_day+'T09:00:00+09:00') and (not path.exists() or mode=='morning' and read(path)['mode']=='evening'):
         snap=freeze(snapshot,next_day,current,sessions,mode,{'kind':'private_workflow','id':snapshot['source_ref']+':'+snapshot['generated_at']})
         write(path,snap)
+    return collect_reviews(root,inputs,day,now,review_only=False)
+
+def capture_review_inputs(prices,day,path=".gate_inputs.json",root="research/order_gate"):
+    """Use only the stock data already downloaded by this job; no second feed."""
+    import pandas as pd
+    import exchange_calendars as xcals
+    sessions=[str(v.date()) for v in xcals.get_calendar("XTKS").sessions_in_range(
+        pd.Timestamp(day)-pd.Timedelta(days=100),pd.Timestamp(day)+pd.Timedelta(days=25))]
+    calendar(sessions)
+    if day not in sessions: raise ValueError("not a trading day")
+    pending=set()
+    for f in Path(root).joinpath("plans").glob("*.json"):
+        if not sessions[0]<=f.stem<=day: continue
+        snap=read(f)
+        if snap.get("model")==MODEL and snap.get("official_publication_allowed") is False and snap.get("strategy_day")==f.stem:
+            pending.update(r["code"] for r in snap["rows"])
+    bars={}
+    for ticker,frame in prices.items():
+        code=ticker.removesuffix(".T")
+        if code not in pending or frame is None or frame.empty: continue
+        if not {"Open","High","Low","Close","Volume"}<=set(frame.columns): continue
+        data={}
+        for stamp,row in frame.sort_index().loc[:day].tail(65).iterrows():
+            key=str(stamp.date())
+            if key not in sessions or key>day: continue
+            if key in data:
+                data[key]=None
+                continue
+            try:
+                vals=[float(row[k]) for k in ("Open","High","Low","Close","Volume")]
+                data[key]=vals if good_bar(vals) else None
+            except (ValueError,TypeError,KeyError): data[key]=None
+        bars[code]=data
+    write(Path(path),dict(base_date=day,sessions=sessions,bars=bars,source="same_job_stock_download_review_only"))
+
+def collect_reviews(root,inputs,day,now,review_only=True):
+    root=Path(root); sessions=calendar(inputs["sessions"])
+    if inputs.get("base_date",day)!=day or day not in sessions or aware(now.isoformat())<aware(day+"T15:30:00+09:00"):
+        raise ValueError("not a closed verified trading day")
     docs=[]
-    for p in sorted((root/'plans').glob('*.json')):
-        if p.stem not in sessions or p.stem>day: continue
+    for p in sorted((root/"plans").glob("*.json")):
+        if p.stem>day: continue
         s=read(p)
-        if s['strategy_day']!=p.stem: raise ValueError('plan filename mismatch')
+        if s["strategy_day"]!=p.stem or s.get("model")!=MODEL or s.get("official_publication_allowed") is not False: raise ValueError("plan filename or schema mismatch")
+        # Keep already-validated older observations when provider lookback rolls forward.
+        # Never reconstruct them from new data, and never overwrite a known result.
+        if p.stem not in sessions or s["base_date"] not in sessions:
+            if p.stem>=sessions[0] and s["base_date"]>=sessions[0]:
+                raise ValueError("frozen plan not in verified calendar")
+            for h in HORIZONS:
+                f=root/"reviews"/f"{p.stem}-{h}.json"
+                if not f.exists(): continue
+                d=read(f)
+                if d.get("plan_digest")!=digest(s) or d.get("strategy_day")!=p.stem or d.get("horizon")!=h or not p.stem<=d.get("end_date","")<=day:
+                    raise ValueError("archived review identity mismatch")
+                docs.append(d)
+            continue
         for h in HORIZONS:
-            d=review(s,inputs['bars'],sessions,h,day)
+            d=review(s,inputs["bars"],sessions,h,day)
             if d is None: continue
-            f=root/'reviews'/f'{p.stem}-{h}.json'
+            f=root/"reviews"/f"{p.stem}-{h}.json"
             if f.exists(): d=merge_review(read(f),d)
             write(f,d);docs.append(d)
-    out=grouped(docs,day);out['generated_at']=current;out['plan_count']=len(list((root/'plans').glob('*.json')))
-    write(root/'performance_latest.json',out)
+    out=grouped(docs,day);out["generated_at"]=now.isoformat();out["plan_count"]=len(list((root/"plans").glob("*.json")))
+    out["research_run_mode"]="review_only" if review_only else "freeze_and_review"
+    write(root/"performance_latest.json",out)
     return out
 
 if __name__=='__main__':
-    import os
-    day=os.environ['BASE_DATE']; mode=os.environ['PLAN_MODE']; inputs=read(Path('.phase_inputs.json'))
+    import os,sys
+    day=os.environ['BASE_DATE']
+    if sys.argv[1:]==['--review-only']:
+        inputs=read(Path('.gate_inputs.json'))
+        if inputs.get('base_date')!=day or inputs.get('source')!='same_job_stock_download_review_only': raise ValueError('stale or wrong review-only inputs')
+        out=collect_reviews('research/order_gate',inputs,day,datetime.now(JST),review_only=True)
+        print('Research-only:',out['plan_count'],'plans,',out['review_count'],'completed-horizon reviews; no new candidate or publication')
+        sys.exit(0)
+    mode=os.environ['PLAN_MODE']; inputs=read(Path('.phase_inputs.json'))
     if inputs['base_date']!=day: raise ValueError('stale gate inputs')
     s=read(Path('output/evaluation/optimizer_v6_latest.json'))
     if s['base_date']!=day or s['source_ref']!=os.environ['SOURCE_REF']: raise ValueError('stale or wrong gate source')
