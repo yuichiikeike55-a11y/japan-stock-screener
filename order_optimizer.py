@@ -339,6 +339,95 @@ def resistance_map(window, atr, peaks):
     return sorted(result,key=lambda x:(x["level"],not x["blocking"],x["kind"]))
 
 
+ROLE_REVERSAL_MODEL = "confirmed_resistance_retest_v1"
+ROLE_CLOSE_MARGIN_ATR = .10
+ROLE_RETEST_BAND_ATR = .15
+
+
+def resistance_retest_evidence(window, atr, resistance):
+    """Research-only evidence from the same completed 20 daily candles.
+    Never unblocks an overhead resistance for an entry at/below that level.
+    Estimated bands require two historical separated candle rejections;
+    confirmed pivots must be known before the two breakout closes.
+    """
+    if (not number(atr, True) or not isinstance(window, list) or len(window)!=20
+            or any(not isinstance(b,(tuple,list)) or len(b)!=5
+                   or not all(number(x,True) for x in b)
+                   or not b[2]<=min(b[0],b[3])<=max(b[0],b[3])<=b[1] for b in window)):
+        return []
+    result=[]
+    for r in resistance:
+        kind=r.get("kind")
+        level=r.get("level")
+        if (r.get("strength")!="strong" or not number(level,True)
+                or kind not in ("confirmed_daily_pivot_high","estimated_volume_resistance")
+                or level>=max(b[1] for b in window)):
+            continue
+        margin=ROLE_CLOSE_MARGIN_ATR*atr
+        band=ROLE_RETEST_BAND_ATR*atr
+        evidence=dict(level=level, original_kind=kind, status="no_confirmed_breakout",
+                      model=ROLE_REVERSAL_MODEL, official_publication_allowed=False)
+        # Require latest uninterrupted closes above the breakout margin.
+        start=20
+        while start>0 and window[start-1][3]>level+margin:
+            start-=1
+        if start==0 or start>18:
+            result.append(evidence)
+            continue
+        if kind=="confirmed_daily_pivot_high":
+            # The pivot's two confirming bars must predate breakout start.
+            formation=[]
+            for i in range(2,min(18,start-2)):
+                if window[i][1]!=level:
+                    continue
+                neighbor=[window[j][1] for j in (i-2,i-1,i+1,i+2)]
+                if level>max(neighbor) and level-max(min(neighbor[:2]),min(neighbor[2:]))>=.25*atr:
+                    formation.append(i)
+        else:
+            # A daily typical-price band is only an estimate. Independently
+            # require two *pre-breakout* separated actual candle rejections.
+            formation=[]
+            for i,bar in enumerate(window[:start]):
+                if (abs(bar[1]-level)<=.2*atr and bar[3]<=level-.15*atr
+                        and (not formation or i-formation[-1]>=2)):
+                    formation.append(i)
+            if len(formation)<2:
+                formation=[]
+        if not formation:
+            result.append(dict(evidence,status="resistance_not_verified_before_breakout"))
+            continue
+        evidence.update(formation_indices=formation,breakout_indices=[start,start+1])
+        # Retest must come AFTER the two close confirmations; require a
+        # subsequent completed close, and reject later support violations.
+        if any(b[2]<level-band for b in window[start+2:]):
+            result.append(dict(evidence,status="support_breached_after_breakout"))
+            continue
+        retests=[i for i in range(start+2,19)
+                 if level-band<=window[i][2]<=level+band
+                 and window[i+1][3]>=window[i][3]]
+        if not retests:
+            result.append(dict(evidence,status="no_completed_retest_and_followthrough"))
+            continue
+        i=retests[-1]
+        # Entry rests at/above the old resistance, never buys its underside.
+        # Stop is based on the actually observed retest low or old level,
+        # whichever is lower; no ATR-generated stop.
+        entry_anchor=max(level,window[i][2])
+        if entry_anchor>30000:
+            result.append(dict(evidence,status="unsupported_entry_price"))
+            continue
+        grid=_grid_interval(Fraction(str(entry_anchor)),Fraction(str(level+band)))
+        if not grid:
+            result.append(dict(evidence,status="no_supported_tick_above_support"))
+            continue
+        result.append(dict(evidence,status="confirmed_support",retest_index=i,
+                           retest_low=window[i][2],retest_close=window[i][3],
+                           followthrough_index=i+1,followthrough_close=window[i+1][3],
+                           entry_anchor=entry_anchor,entry_price=grid[0]["lower"],
+                           stop_anchor=min(level,window[i][2])))
+    return result
+
+
 PRICE_FEASIBILITY_MODEL = "fixed_stop_target_diagnostic_v1"
 
 
@@ -435,21 +524,36 @@ def _price_search_diagnostic(plan, stages, pairs, bounds):
 
 def plan_v3(row, atr, window=None):
     """Original selection and scoring, plus read-only price feasibility metadata."""
+    return _plan_with_diagnostics(row,atr,window,False)
+
+
+def plan_role_reversal_trial(row, atr, window=None):
+    """Independent paper variant; baseline price candidates remain available."""
+    return _plan_with_diagnostics(row,atr,window,True)
+
+
+def _plan_with_diagnostics(row,atr,window,role_trial):
     stages = dict(entries_total=0, entries_in_bounds=0, entries_with_target1=0,
                   entries_with_target2=0, anchored_stop_variants=0,
                   stop_variants_within_max_atr=0)
     pairs, bounds = set(), {}
-    plan = _plan_v3(row, atr, window, stages, pairs, bounds)
+    plan = _plan_v3(row, atr, window, stages, pairs, bounds, role_trial)
     try:
         diagnostic = _price_search_diagnostic(plan, stages, pairs, bounds)
     except (ValueError, TypeError, KeyError, OverflowError, ZeroDivisionError):
         diagnostic = dict(model=PRICE_FEASIBILITY_MODEL, diagnostic_only=True,
                           official_publication_allowed=False, status="unavailable",
                           reason="diagnostic_input_invalid")
-    return dict(plan, price_feasibility=diagnostic)
+    plan=dict(plan, price_feasibility=diagnostic)
+    if role_trial:
+        plan.setdefault("role_reversal",dict(model=ROLE_REVERSAL_MODEL,official_publication_allowed=False,
+                                              evidence=[],entry_variants_in_bounds=0,
+                                              added_candidates=0,added_eligible_candidates=0,
+                                              status="not_evaluated"))
+    return plan
 
 
-def _plan_v3(row, atr, window, stages, pairs, bounds):
+def _plan_v3(row, atr, window, stages, pairs, bounds, role_trial=False):
     """Wider anchored search; same ATR and RR gates. Paper only."""
     out=dict(model=V3_MODEL,order="skip",atr14=atr if number(atr,True) else None,
              order_fit=None,candidate_count=0,eligible_count=0,official_publication_allowed=False)
@@ -508,6 +612,30 @@ def _plan_v3(row, atr, window, stages, pairs, bounds):
                                 m["ma25"] if strategy=="initial_breakout_pullback" else 0),
                       ceiling=ceiling)
         unique_entries=sorted(set(entries))
+        role_entries={}
+        role_info=None
+        if role_trial:
+            evidence=resistance_retest_evidence(window,atr,resist)
+            role_info=dict(model=ROLE_REVERSAL_MODEL,official_publication_allowed=False,
+                           evidence=evidence,entry_variants_in_bounds=0,
+                           added_candidates=0,added_eligible_candidates=0,status="evaluated")
+            out["role_reversal"]=role_info
+            for e in evidence:
+                if e["status"]!="confirmed_support":
+                    continue
+                key=(e["entry_price"],"confirmed_role_reversal_support",e["entry_anchor"])
+                # Same price/anchor may have several evidence records; prefer
+                # the latest retest, then the higher original level.
+                prev=role_entries.get(key)
+                if prev is None or (e["retest_index"],e["level"])>(prev["retest_index"],prev["level"]):
+                    role_entries[key]=e
+            # Original combinations first; identical prices never displace
+            # a baseline combination or change its metadata.
+            unique_entries+=sorted(role_entries)
+            for key,e in role_entries.items():
+                b=key[0]
+                e["entry_in_bounds"]=(0<b<=ceiling and b>=floor and close-b<=2*atr
+                                       and (strategy!="initial_breakout_pullback" or b>=m["ma25"]))
         stages["entries_total"]=len(unique_entries)
         for b,ek,ea in unique_entries:
             if not 0<b<=ceiling or b<floor or close-b>2*atr:
@@ -515,6 +643,9 @@ def _plan_v3(row, atr, window, stages, pairs, bounds):
             if strategy=="initial_breakout_pullback" and b<m["ma25"]:
                 continue
             stages["entries_in_bounds"]+=1
+            role=role_entries.get((b,ek,ea))
+            if role is not None:
+                role_info["entry_variants_in_bounds"]+=1
             blockers=[(below(r["level"]),r) for r in resist if r["level"]>b and r["blocking"]]
             if not blockers:
                 continue
@@ -536,7 +667,12 @@ def _plan_v3(row, atr, window, stages, pairs, bounds):
             u,r2=min(next_levels,key=lambda z:(z[0],z[1]["level"],z[1]["kind"]))
             stages["entries_with_target2"]+=1
             bypassed=[r for r in resist if b<r["level"]<r1["level"] and r["reclaimed"]]
-            for s,sk,sa in sorted(set(stops)):
+            entry_stops=stops
+            if role is not None:
+                anchor=role["stop_anchor"]
+                entry_stops=[(below(anchor),"confirmed_role_reversal_stop",anchor),
+                             (tick_floor(anchor*.995),"confirmed_role_reversal_stop_buffered",anchor)] if anchor>1 else []
+            for s,sk,sa in sorted(set(entry_stops)):
                 if not 0<s<b or not s<ea or not sa<=b:
                     continue
                 stages["anchored_stop_variants"]+=1
@@ -559,6 +695,10 @@ def _plan_v3(row, atr, window, stages, pairs, bounds):
                     target2_kind=r2["kind"],target2_anchor=r2["level"],
                     reclaimed_weak_resistances=bypassed)
                 key=(b,s,t,u)
+                if role is not None and key not in candidates:
+                    p["confirmed_role_reversal"]=role.copy()
+                    role_info["added_candidates"]+=1
+                    role_info["added_eligible_candidates"]+=int(eligible)
                 candidates.setdefault(key,p)
         out["candidate_count"]=len(candidates)
         out["eligible_count"]=sum(p["order"]=="paper" for p in candidates.values())
@@ -1227,5 +1367,29 @@ def evaluate_v6_strategies(row,atr,window,v5_result,credit=None):
         old=v5_result
         best=dict(strategy=old["strategy"],plan=old["plan"],
                   evaluation=score_v6(dict(row,primary_strategy=old["strategy"]),old["plan"],window,atr,old["evaluation"],credit))
+    research=[]
+    for original in alternatives:
+        candidate=dict(row,primary_strategy=original["strategy"])
+        trial=plan_role_reversal_trial(candidate,atr,window)
+        baseline=original["plan"]
+        # If the order is unchanged, reuse the exact original evaluation.
+        # Otherwise carry the same resolved market input (including missing)
+        # rather than silently using the row's default market score.
+        keys=("order","buy","stop","target1","target2","reason","order_fit")
+        if all(trial.get(k)==baseline.get(k) for k in keys):
+            trial_ev=original["evaluation"]
+        else:
+            market=original["evaluation"]["components"].get("market")
+            trial_v5=score_v5(candidate,trial,window,atr,
+                              market*15/10 if number(market) else -1)
+            trial_ev=score_v6(candidate,trial,window,atr,trial_v5,credit)
+        research.append(dict(strategy=original["strategy"],model=ROLE_REVERSAL_MODEL,
+            official_publication_allowed=False,baseline_price_eligible=baseline["order"]=="paper",
+            baseline_decision=original["evaluation"]["entry_decision"],
+            baseline_candidate_count=baseline["candidate_count"],
+            price_eligible=trial["order"]=="paper",trial_decision=trial_ev["entry_decision"],
+            plan=trial,evaluation=trial_ev))
     return dict(**best,matched_strategies=v5_result["matched_strategies"],
-                screen_contracts=v5_result["screen_contracts"],alternatives=alternatives)
+                screen_contracts=v5_result["screen_contracts"],alternatives=alternatives,
+                role_reversal_research=dict(model=ROLE_REVERSAL_MODEL,official_publication_allowed=False,
+                                            alternatives=research))
