@@ -1,5 +1,7 @@
 import copy
 import unittest
+from unittest.mock import patch
+import order_optimizer as optimizer_module
 from order_optimizer import *
 
 def sample():
@@ -462,6 +464,92 @@ class V6VolumeCredit(unittest.TestCase):
         r,w,a=self.fixture();r["primary_strategy"]="25MA_pullback"
         r["metrics"]["volume_20d_ago"]*=2
         self.assertIsNone(chart_score_v6(r,w,a))
+
+class PriceFeasibility(unittest.TestCase):
+    def test_impossible_fixed_levels(self):
+        d=optimizer_module.fixed_price_feasibility(100, 118, 10)
+        self.assertEqual(d["status"], "fixed_levels_incompatible")
+        self.assertEqual(d["span_shortfall"], .75)
+        self.assertGreater(d["continuous_lower"], d["continuous_upper"])
+        self.assertEqual(d["tick_ranges"], [])
+
+    def test_exact_boundary_and_tick(self):
+        d=optimizer_module.fixed_price_feasibility(100, 115, 8)
+        self.assertEqual(d["continuous_lower"], 106)
+        self.assertEqual(d["continuous_upper"], 106)
+        self.assertEqual(d["tick_ranges"], [{"lower":106, "upper":106, "step":1}])
+        self.assertTrue(d["continuous_exists"])
+        d=optimizer_module.fixed_price_feasibility(100, 118.75, 10)
+        self.assertEqual(d["status"], "no_supported_tick")
+        self.assertTrue(d["continuous_exists"])
+
+    def test_grid_crossing(self):
+        d=optimizer_module.fixed_price_feasibility(2980, 3100, 20)
+        self.assertEqual(d["tick_ranges"], [
+            {"lower":2995,"upper":3000,"step":1},
+            {"lower":3005,"upper":3010,"step":5}])
+        self.assertEqual(optimizer_module.fixed_price_feasibility(4970,5100,40)["tick_ranges"], [
+            {"lower":5000,"upper":5000,"step":5},
+            {"lower":5010,"upper":5020,"step":10}])
+
+    def test_no_grid_above_max(self):
+        self.assertEqual(optimizer_module._grid_interval(30001, 40000), [])
+
+    def test_strategy_and_stop_anchor_bounds(self):
+        d=optimizer_module.fixed_price_feasibility(100, 140, 10, 110, 112)
+        self.assertEqual(d["entry_limited_tick_ranges"], [{"lower":110,"upper":112,"step":1}])
+        self.assertFalse(d["anchor_validated"])
+        self.assertFalse(d["resistance_remapped"])
+        self.assertEqual(optimizer_module.fixed_price_feasibility(100,140,10,116,120)["status"],
+                         "outside_entry_bounds")
+        self.assertEqual(optimizer_module.fixed_price_feasibility(100,140,10,112,110)["status"],
+                         "outside_entry_bounds")
+
+    def test_invalid_inputs_unavailable(self):
+        for args in [(None,140,10),(100,90,10),(100,140,0),(100,140,float("nan")),
+                     (100,140,True),(100,40000,10),(100,140,10,109,None)]:
+            d=optimizer_module.fixed_price_feasibility(*args)
+            self.assertEqual(d["status"],"unavailable")
+            self.assertNotIn("tick_ranges",d)
+
+    def test_integration_and_diagnostic_only(self):
+        r,w,a=V3Optimizer.fixture()
+        initial=copy.deepcopy(r)
+        p=optimizer_module.plan_v3(r,a,w)
+        d=p.pop("price_feasibility")
+        self.assertEqual(r,initial)
+        self.assertFalse(d["official_publication_allowed"])
+        self.assertEqual(d["price_candidate_count"],p["candidate_count"])
+        self.assertEqual(d["price_eligible_count"],p["eligible_count"])
+        self.assertLessEqual(d["pairs_with_continuous_room"],d["anchored_pairs_examined"])
+        self.assertGreaterEqual(d["stages"]["stop_variants_within_max_atr"],p["candidate_count"])
+        self.assertEqual(d["selected_pair"]["stop"],p["stop"])
+        with patch.object(optimizer_module,"_price_search_diagnostic",side_effect=ValueError("test failure")):
+            q=optimizer_module.plan_v3(r,a,w)
+        self.assertEqual(q.pop("price_feasibility")["status"],"unavailable")
+        self.assertEqual(q,p)
+
+    def test_missing_window_not_a_price_failure(self):
+        r,w,a=V3Optimizer.fixture()
+        p=optimizer_module.plan_v3(r,a,w[:-1])
+        d=p["price_feasibility"]
+        self.assertEqual(d["status"],"not_evaluated")
+        self.assertEqual(d["reason"],p["reason"])
+        self.assertNotIn("selected_pair",d)
+
+    def test_stage_reasons_and_pairs_scope(self):
+        plan=dict(candidate_count=0,eligible_count=0,atr14=10,
+                  reason="no_anchored_price_combination")
+        keys=("entries_in_bounds","entries_with_target1","entries_with_target2",
+              "anchored_stop_variants","stop_variants_within_max_atr")
+        reasons=("no_entry_anchor_in_bounds","no_first_target_above_entry",
+                 "no_observed_second_target","no_anchored_stop","all_anchored_stops_too_far")
+        for i,reason in enumerate(reasons):
+            stages={k:int(j<i) for j,k in enumerate(keys)}
+            d=optimizer_module._price_search_diagnostic(plan,stages,set(),dict(floor=100,ceiling=120))
+            self.assertEqual(d["reason"],reason)
+            self.assertNotIn("selected_pair",d)
+
 
 if __name__=="__main__":
     unittest.main()

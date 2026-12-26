@@ -4,6 +4,7 @@ No brokerage integration. All levels are known by the base session; all outputs
 are research only. Existing official scores and plans are untouched.
 """
 import math
+from fractions import Fraction
 
 MODEL = "support_anchored_v2"
 MIN_ATR = .75
@@ -338,7 +339,117 @@ def resistance_map(window, atr, peaks):
     return sorted(result,key=lambda x:(x["level"],not x["blocking"],x["kind"]))
 
 
+PRICE_FEASIBILITY_MODEL = "fixed_stop_target_diagnostic_v1"
+
+
+def _grid_interval(lower, upper):
+    """Inclusive interval on the existing conservative price grid, not an
+    exchange/broker tick-size assertion. Boundaries use exact arithmetic."""
+    ranges = []
+    for start, end, step in ((1, 3000, 1), (3005, 5000, 5), (5010, 30000, 10)):
+        first = max(start, math.ceil(lower / step) * step)
+        last = min(end, math.floor(upper / step) * step)
+        if first <= last:
+            ranges.append(dict(lower=first, upper=last, step=step))
+    return ranges
+
+
+def fixed_price_feasibility(stop, target1, atr, entry_floor=None, entry_ceiling=None):
+    """Diagnostic only: hold stop and first target fixed and solve both gates.
+    A theoretical/tick interval is NOT a price plan: a different buy may
+    change the first blocking resistance and need a new support/stop anchor.
+    """
+    out = dict(model=PRICE_FEASIBILITY_MODEL, scope="fixed_stop_target_only",
+               diagnostic_only=True, official_publication_allowed=False,
+               min_atr=MIN_ATR, max_atr=MAX_ATR, min_rr=MIN_RR,
+               anchor_validated=False, resistance_remapped=False)
+    values = (stop, target1, atr)
+    if (not all(number(x, True) for x in values) or not stop < target1 <= 30000
+            or (entry_floor is None) != (entry_ceiling is None)
+            or (entry_floor is not None and not all(number(x) for x in
+                                                     (entry_floor, entry_ceiling)))):
+        return dict(out, status="unavailable", reason="invalid_or_missing_fixed_levels")
+    s, t, a = map(lambda x: Fraction(str(x)), values)
+    amin, amax, rr = map(lambda x: Fraction(str(x)), (MIN_ATR, MAX_ATR, MIN_RR))
+    lower = s + amin*a
+    upper = min(s + amax*a, (t + rr*s)/(1+rr))
+    required = (1+rr)*amin*a
+    out.update(stop=stop, target1=target1, atr14=atr,
+               continuous_lower=float(lower), continuous_upper=float(upper),
+               actual_span_atr=float((t-s)/a), required_span_atr=float(required/a),
+               span_shortfall=float(max(0, required-(t-s))),
+               continuous_exists=lower<=upper,
+               tick_ranges=[], entry_limited_tick_ranges=None)
+    if lower > upper:
+        return dict(out, status="fixed_levels_incompatible")
+    grid = _grid_interval(lower, upper)
+    out["tick_ranges"] = grid
+    if not grid:
+        return dict(out, status="no_supported_tick")
+    if entry_floor is not None:
+        lower = max(lower, Fraction(str(entry_floor)))
+        upper = min(upper, Fraction(str(entry_ceiling)))
+        clipped = _grid_interval(lower, upper)
+        out.update(entry_limited_tick_ranges=clipped,
+                   entry_floor=entry_floor, entry_ceiling=entry_ceiling)
+        if not clipped:
+            return dict(out, status="outside_entry_bounds")
+    return dict(out, status="theoretical_tick_interval")
+
+
+def _price_search_diagnostic(plan, stages, pairs, bounds):
+    """Summarize original search, never choose or alter a candidate."""
+    result = dict(model=PRICE_FEASIBILITY_MODEL, diagnostic_only=True,
+                  official_publication_allowed=False, stages=stages.copy(),
+                  price_candidate_count=plan["candidate_count"],
+                  price_eligible_count=plan["eligible_count"])
+    if not bounds:
+        return dict(result, status="not_evaluated", reason=plan.get("reason"))
+    result["entry_bounds"] = bounds.copy()
+    result["anchored_pairs_examined"] = len(pairs)
+    result["pairs_with_continuous_room"] = sum(
+        fixed_price_feasibility(s, t, plan["atr14"])["continuous_exists"] for s,t in pairs)
+    if plan["candidate_count"] == 0:
+        # Sequential blockers: stage counts refer to entry/stop variants, not
+        # unique prices or stocks. No assertion about unsearched anchors.
+        reason = next((why for key, why in (
+            ("entries_in_bounds", "no_entry_anchor_in_bounds"),
+            ("entries_with_target1", "no_first_target_above_entry"),
+            ("entries_with_target2", "no_observed_second_target"),
+            ("anchored_stop_variants", "no_anchored_stop"),
+            ("stop_variants_within_max_atr", "all_anchored_stops_too_far"),
+        ) if not stages[key]), "no_complete_price_combination")
+        if plan.get("reason") != "no_anchored_price_combination":
+            reason = plan.get("reason")
+        return dict(result, status="no_anchored_plan", reason=reason)
+    f = fixed_price_feasibility(plan["stop"], plan["target1"], plan["atr14"],
+                               max(bounds["floor"], plan["stop_anchor"]), bounds["ceiling"])
+    result["selected_pair"] = f
+    result["status"] = (
+        "price_gate_pass" if plan["order"] == "paper" else
+        "all_examined_pairs_incompatible" if not result["pairs_with_continuous_room"] else
+        "selected_pair_" + f["status"] if f["status"] != "theoretical_tick_interval" else
+        "no_eligible_anchored_entry")
+    return result
+
+
 def plan_v3(row, atr, window=None):
+    """Original selection and scoring, plus read-only price feasibility metadata."""
+    stages = dict(entries_total=0, entries_in_bounds=0, entries_with_target1=0,
+                  entries_with_target2=0, anchored_stop_variants=0,
+                  stop_variants_within_max_atr=0)
+    pairs, bounds = set(), {}
+    plan = _plan_v3(row, atr, window, stages, pairs, bounds)
+    try:
+        diagnostic = _price_search_diagnostic(plan, stages, pairs, bounds)
+    except (ValueError, TypeError, KeyError, OverflowError, ZeroDivisionError):
+        diagnostic = dict(model=PRICE_FEASIBILITY_MODEL, diagnostic_only=True,
+                          official_publication_allowed=False, status="unavailable",
+                          reason="diagnostic_input_invalid")
+    return dict(plan, price_feasibility=diagnostic)
+
+
+def _plan_v3(row, atr, window, stages, pairs, bounds):
     """Wider anchored search; same ATR and RR gates. Paper only."""
     out=dict(model=V3_MODEL,order="skip",atr14=atr if number(atr,True) else None,
              order_fit=None,candidate_count=0,eligible_count=0,official_publication_allowed=False)
@@ -393,17 +504,24 @@ def plan_v3(row, atr, window=None):
         # Retain the buffered observed support used previously as an option.
         stops += [(tick_floor(x*.995),kind+"_buffered",x) for x,kind in supports if x>1]
         candidates={}
-        for b,ek,ea in sorted(set(entries)):
+        bounds.update(floor=max(floor,close-2*atr,
+                                m["ma25"] if strategy=="initial_breakout_pullback" else 0),
+                      ceiling=ceiling)
+        unique_entries=sorted(set(entries))
+        stages["entries_total"]=len(unique_entries)
+        for b,ek,ea in unique_entries:
             if not 0<b<=ceiling or b<floor or close-b>2*atr:
                 continue
             if strategy=="initial_breakout_pullback" and b<m["ma25"]:
                 continue
+            stages["entries_in_bounds"]+=1
             blockers=[(below(r["level"]),r) for r in resist if r["level"]>b and r["blocking"]]
             if not blockers:
                 continue
             t,r1=min(blockers,key=lambda z:(z[0],z[1]["level"],z[1]["kind"]))
             if t<=b:
                 continue
+            stages["entries_with_target1"]+=1
             # Only actually observed next resistance/high52. Missing second
             # target is no-price-plan (v2's synthetic projection is not used).
             next_levels=[(v,r) for v,r in blockers if v>t]
@@ -416,14 +534,18 @@ def plan_v3(row, atr, window=None):
             if not next_levels:
                 continue
             u,r2=min(next_levels,key=lambda z:(z[0],z[1]["level"],z[1]["kind"]))
+            stages["entries_with_target2"]+=1
             bypassed=[r for r in resist if b<r["level"]<r1["level"] and r["reclaimed"]]
             for s,sk,sa in sorted(set(stops)):
                 if not 0<s<b or not s<ea or not sa<=b:
                     continue
+                stages["anchored_stop_variants"]+=1
+                pairs.add((s,t))
                 risk=b-s
                 ratio=risk/atr
                 if ratio>MAX_ATR:
                     continue
+                stages["stop_variants_within_max_atr"]+=1
                 rr=(t-b)/risk
                 eligible=ratio>=MIN_ATR and rr>=MIN_RR
                 fit=5+5*int(rr>=MIN_RR)+atr_points(ratio)
