@@ -1,0 +1,63 @@
+name: Diagnose ETF close availability
+on:
+  pull_request:
+    paths:
+      - 'sector_indices.py'
+      - 'test_sector_recovery.py'
+      - 'scripts/diagnose_etf_close.py'
+      - 'scripts/test_diagnose_etf_close.py'
+      - '.github/workflows/diagnose-etf-close.yml'
+  workflow_dispatch:
+    inputs:
+      dates:
+        description: 'Space-separated completed trading dates (YYYY-MM-DD)'
+        required: true
+        default: '2026-12-18 2026-12-21 2026-12-22'
+permissions:
+  contents: read
+jobs:
+  availability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - yf: '1.9.0'
+            pandas: '3.1.2'
+          - yf: '0.2.66'
+            pandas: '2.3.3'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install diagnostic dependencies
+        run: python -m pip install "yfinance==${{ matrix.yf }}" "pandas==${{ matrix.pandas }}" exchange-calendars
+      - name: Test exact-date and OHLCV checks
+        run: python -m unittest scripts.test_diagnose_etf_close test_sector_recovery
+      - name: Check previous successful date and two latest sessions
+        env:
+          PROBE_DATES: ${{ inputs.dates || '2026-12-18 2026-12-21 2026-12-22' }}
+        run: |
+          read -r -a dates <<< "$PROBE_DATES"
+          python scripts/diagnose_etf_close.py "${dates[@]}"
+      - name: Verify required history windows on 12/22 (read-only)
+        run: |
+          python - <<'PY'
+          import pandas as pd
+          import sector_indices as etf
+          target = pd.Timestamp('2026-12-22')
+          valid = 0
+          for info in etf.SECTORS:
+              symbol = info['symbol']
+              try:
+                  raw = etf._fetch(symbol, target, 850, 1)
+                  clean, _ = etf.validate_ohlcv(raw)
+                  etf.align_trading_history(clean, target)
+                  valid += 1
+                  print(symbol, 'required history valid')
+              except Exception as exc:
+                  print(symbol, 'required history unavailable', str(exc))
+          print('Validated required history:', valid, '/18')
+          PY

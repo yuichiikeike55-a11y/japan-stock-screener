@@ -48,6 +48,48 @@ class TestRecovery(unittest.TestCase):
             self.assertEqual(data.attrs["retrieval_route"], "legacy")
             self.assertEqual(data.iloc[-1].Close, 102)
 
+    def test_missing_previous_trading_session_is_rejected(self):
+        data = prices()
+        target = data.index[-1]
+        previous = data.index[-2]
+        with patch.object(etf, "trading_sessions", return_value=data.index):
+            with self.assertRaisesRegex(ValueError, str(previous.date())):
+                etf.align_trading_history(data.drop(previous), target)
+            data.loc[previous, "Close"] = np.nan
+            with self.assertRaisesRegex(ValueError, str(previous.date())):
+                etf.align_trading_history(data, target)
+
+    def test_optional_history_gap_preserves_window_positions(self):
+        data = prices()
+        target = data.index[-1]
+        older = data.index[-35]
+        with patch.object(etf, "trading_sessions", return_value=data.index):
+            aligned, flags = etf.align_trading_history(data.drop(older), target)
+        self.assertIn("history_gap_outside_required_window", flags)
+        self.assertTrue(pd.isna(aligned.loc[older, "Close"]))
+        metrics = etf.calculate_metrics(aligned)
+        self.assertFalse(pd.isna(metrics.iloc[-1].ma25))
+        self.assertTrue(pd.isna(metrics.iloc[-1].ma75))
+        self.assertTrue(pd.isna(metrics.iloc[-1].high52))
+
+    def test_historical_gap_preserves_official_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            latest = out / "latest.json"
+            latest.write_text("old")
+            data = prices()
+            incomplete = data.drop(data.index[-2])
+            with patch.multiple(etf, OUTPUT_DIR=out, HISTORY_DIR=out/"history",
+                                LATEST_FILE=latest, STATUS_FILE=out/"status.json"), patch.object(
+                    etf, "download_history", return_value=incomplete), patch.object(
+                    etf, "trading_sessions", return_value=data.index):
+                with self.assertRaises(RuntimeError):
+                    etf.main()
+                self.assertEqual(latest.read_text(), "old")
+                diagnostic = json.loads((out/"status.json").read_text())
+                self.assertEqual(diagnostic["failure_count"], 18)
+                self.assertIn("required sector history sessions", diagnostic["failures"][0]["error"])
+
     def test_retry_failed_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
@@ -98,3 +140,4 @@ class TestRecovery(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
