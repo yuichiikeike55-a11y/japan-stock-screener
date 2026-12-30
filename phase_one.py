@@ -9,7 +9,7 @@ import math
 import os
 import statistics
 
-from market_internal import evidence_from_ranking
+from market_internal import evidence_from_ranking, combined_evidence_from_ranking
 from order_optimizer import (MODEL as OPTIMIZER_MODEL, V3_MODEL, confirmed_pivots,
                              plan_v2, score_v2, plan_v3, score_v3, V4_MODEL, V4_WEIGHTS, score_v4, V5_MODEL, SCREEN_RULES,
                              V5_CHART_WEIGHTS, V5_RSI_IDEAL, evaluate_v5_strategies,
@@ -408,12 +408,12 @@ def strategy_review(frozen, bars, days):
                     continue
                 selected=prior.get("strategy")==strategy
                 eligible=ev.get("entry_decision")=="eligible" and ev.get("rank") in ("S","A","B")
-                # Includes watch only when the original chart and price gates
-                # passed, and no explicit denial/cap prevents B or better.
-                # Missing market/credit/sector is not a rejection or a buy.
+                # Legacy watch and binary skip/reference are research only.
+                # Missing evidence cannot become a current buy.
                 ch=ev.get("chart_breakdown") or {}
                 cap=ev.get("score_cap")
-                reference=(ev.get("entry_decision") in ("watch","eligible")
+                reference=( (ev.get("entry_decision") in ("watch","eligible")
+                              or (ev.get("entry_decision")=="skip" and ev.get("research_reference") is True))
                            and ch.get("entry_confirmed") is True and p.get("order")=="paper"
                            and isinstance(cap,(int,float)) and cap>=70
                            and ev.get("components",{}).get("order_fit") is not None)
@@ -427,6 +427,8 @@ def strategy_review(frozen, bars, days):
                            chart_score=ch.get("score"),chart_weights=ch.get("weights"),
                            chart_subscores={k:ch.get(k) for k in ("trend","pattern","momentum","volume_liquidity")},
                            volume_breakdown=ch.get("volume_breakdown"),components=ev.get("components"))
+                if ev.get("decision_policy")=="binary_entry_v1":
+                    entry["research_reference"]=ev.get("research_reference") is True
                 if reference:
                     entry["planned_rr"]={t:(p[t]-p["buy"])/(p["buy"]-p["stop"]) for t in STRATEGY_TARGETS}
                     entry["outcomes"]={}
@@ -822,7 +824,8 @@ def component_performance(as_of):
             scopes=[("independent_eligible",strategy)]
             if row["selected"]:
                 scopes.append(("selected_eligible",None))
-        elif band=="unranked" and row["reference"] and row["decision"]=="watch":
+        elif band=="unranked" and row["reference"] and (row["decision"]=="watch"
+                or (row["decision"]=="skip" and row.get("research_reference") is True)):
             scopes=[("independent_watch_reference",strategy)]
         else:
             excluded+=1;continue
@@ -1106,16 +1109,21 @@ def execute(day, now, mode, verified):
     v6_rows.sort(key=lambda r:(r["evaluation"]["score"] is not None,r["evaluation"]["max_score"],
         r["evaluation"]["score"] if r["evaluation"]["score"] is not None else
         r["evaluation"]["raw_score"] if r["evaluation"]["raw_score"] is not None else -1),reverse=True)
+    internal_evidence=evidence_from_ranking(ranking,day,now.isoformat())
+    combined_evidence=combined_evidence_from_ranking(ranking,day,now.isoformat(),internal_evidence)
     write(BOOK/"optimizer_v6_latest.json",dict(base_date=day,generated_at=now.isoformat(),model=V6_MODEL,
         weights=V6_WEIGHTS,screen_contract=SCREEN_RULES,strategy_chart_weights=V6_CHART_WEIGHTS,
         volume_thresholds=V6_VOLUME_THRESHOLDS,credit_source_status=credit_status,
         official_publication_allowed=False,evaluation_status="paper_trial",source_ref=os.getenv("SOURCE_REF"),
         source_ranking_status=ranking["publication_status"],market_adjustment="not_applied",
-        market_internal_evidence=evidence_from_ranking(ranking,day,now.isoformat()),
+        market_internal_evidence=internal_evidence,combined_market_evidence=combined_evidence,
+        decision_policy="binary_entry_v1",
         expanded_coverage=coverage,unique_stock_count=len(v6_rows),
         credit_evaluated_count=sum(r["evaluation"]["components"].get("credit") is not None for r in v6_rows),
         complete_evaluations=sum(r["evaluation"]["score"] is not None for r in v6_rows),
-        entry_eligible=sum(r["evaluation"]["entry_decision"]=="eligible" for r in v6_rows),results=v6_rows))
+        entry_eligible=sum(r["evaluation"]["entry_decision"]=="eligible" for r in v6_rows),
+        entry_skipped=sum(r["evaluation"]["entry_decision"]=="skip" for r in v6_rows),
+        research_reference_count=sum(bool(r["evaluation"]["research_reference"]) for r in v6_rows),results=v6_rows))
     # A pre-open morning snapshot supersedes the previous evening's fallback.
     # Never reconstruct a plan from an already-open session.
     strategy_day = sessions[idx+1]
