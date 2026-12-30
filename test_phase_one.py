@@ -235,6 +235,22 @@ class StrategyReview(unittest.TestCase):
         bars={"1234":{"2026-12-23":[100,103,99,100,1],"2026-12-24":[100,112,96,110,1]}}
         return snapshot,bars,["2026-12-24"]
 
+    def test_binary_reference_preserves_research_but_never_buy(self):
+        snapshot,bars,days=self.fixture()
+        old=p.strategy_review(snapshot,bars,days)
+        legacy=next(r for r in old if r["model"]=="v6")
+        self.assertNotIn("research_reference",legacy)
+        self.assertEqual(p.preserve_strategy_outcomes(old,p.strategy_review(snapshot,bars,days)),old)
+        ev=snapshot["v3_rows"][0]["v6_result"]["alternatives"][0]["evaluation"]
+        ev.update(decision_policy="binary_entry_v1",entry_decision="skip",research_reference=True)
+        rows=p.strategy_review(snapshot,bars,days)
+        ref=next(r for r in rows if r["model"]=="v6")
+        self.assertEqual(ref["decision"],"skip")
+        self.assertTrue(ref["reference"])
+        self.assertTrue(ref["research_reference"])
+        self.assertFalse(ref["eligible"])
+        self.assertIn("target1",ref["outcomes"])
+
     def test_multiple_matches_and_reference_only(self):
         snapshot,bars,days=self.fixture()
         rows=p.strategy_review(snapshot,bars,days)
