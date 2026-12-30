@@ -310,3 +310,64 @@ class EntryAdjustmentTests(unittest.TestCase):
 
 
 if __name__=='__main__': unittest.main()
+
+
+class MarketRegimeGateTests(unittest.TestCase):
+    def source_regime(self):
+        from test_market_internal import ranking_fixture
+        from market_internal import evidence_from_ranking,combined_evidence_from_ranking
+        r=ranking_fixture();r.update(base_date=BASE,generated_at=BASE+'T18:30:00+09:00')
+        for row in r['results']:
+            row['base_date']=BASE;row['metrics']['base_date']=BASE
+            row['market_evaluation']['market_internal']['base_date']=BASE
+        src=source();i=evidence_from_ranking(r,BASE,GENERATED)
+        src.update(source_ranking_status='provisional',market_internal_evidence=i,
+                   combined_market_evidence=combined_evidence_from_ranking(r,BASE,GENERATED,i))
+        return src
+    def test_freeze_and_group_stratifies_verified_internal_only(self):
+        f=frozen(self.source_regime())
+        self.assertEqual(f['market_regimes']['domestic9']['regime'],'neutral')
+        self.assertEqual(f['market_regimes']['combined15']['regime'],'unknown')
+        d=review(f,bars([[102,111,101,109,1000]]),DATES,1,DAY)
+        g=grouped([d],DAY)['groups'][0]['market_regime_research']['basis']
+        self.assertEqual((g['domestic9']['known_candidates'],g['combined15']['unknown_candidates']),(1,1))
+        self.assertEqual(g['domestic9']['strata'][0]['regime'],'neutral')
+        self.assertIsNone(g['domestic9']['strata'][0]['best_depth_for_forward_validation'])
+    def test_legacy_missing_does_not_backfill_or_become_neutral(self):
+        f=frozen(); f.pop('market_regimes')
+        d=review(f,bars([[102,111,101,109,1000]]),DATES,1,DAY)
+        g=grouped([d],DAY)['groups'][0]['market_regime_research']['basis']
+        self.assertEqual(g['domestic9']['known_candidates'],0)
+        self.assertEqual(g['domestic9']['strata'][0]['review_status'],'unknown_regime')
+    def test_future_regime_rejected(self):
+        f=frozen(self.source_regime())
+        d=review(f,bars([[102,111,101,109,1000]]),DATES,1,DAY)
+        d['market_regimes']['domestic9']['source_ranking_generated_at']=DAY+'T16:00:00+09:00'
+        with self.assertRaises(ValueError):grouped([d],DAY)
+    def test_primary_gate_and_sample(self):
+        def arm(net,stop=20):
+            return dict(fills=20,fill_pct=66.67,win_pct=60,stop_pct=stop,opportunity_after_hypothetical_010pct_cost=net)
+        p=dict(paired=30,paired_sessions=5,candidate_pairs=30,missing_pairs=0,ambiguous_pairs=0,
+               baseline=arm(.1),alternative=arm(.2))
+        fn=lambda p,h=3,t='target1',scope='both_price_gate_pass',reg='strong':compact_regime_pair(p,h,t,scope,reg)
+        self.assertEqual(fn(p)['review_status'],'candidate_for_forward_validation')
+        self.assertEqual(fn(p,h=1)['review_status'],'descriptive_only')
+        self.assertEqual(fn(p,reg='unknown')['review_status'],'unknown_regime')
+        self.assertEqual(fn(dict(p,paired_sessions=4))['review_status'],'insufficient_evidence')
+        self.assertEqual(fn(dict(p,alternative=arm(.2,30)))['review_status'],'retain_baseline')
+        self.assertFalse(fn(p)['auto_apply'])
+
+class BinaryEntryFreezeTests(unittest.TestCase):
+    def test_new_binary_source_never_accepts_watch(self):
+        s=source();s['decision_policy']='binary_entry_v1'
+        for a in s['results'][0]['alternatives']:
+            a['evaluation'].update(decision_policy='binary_entry_v1',entry_blockers=['missing:market'],research_reference=True)
+        f=frozen(s);self.assertEqual(f['rows'][0]['original_decision'],'skip')
+        self.assertTrue(f['rows'][0]['research_reference'])
+        d=review(f,bars([[102,111,101,109,1000]]),DATES,1,DAY)
+        g=grouped([d],DAY)['groups'][0]['cohorts']
+        self.assertEqual(g['original_skip']['target1']['candidates'],1)
+        self.assertEqual(g['original_watch']['target1']['candidates'],0)
+        self.assertEqual(g['data_blocked_reference']['target1']['candidates'],1)
+        s['results'][0]['alternatives'][0]['evaluation']['entry_decision']='watch'
+        with self.assertRaises(ValueError):frozen(s)

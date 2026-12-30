@@ -6,7 +6,8 @@ from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from limit_depth_research import variants as limit_variants, aggregate as limit_aggregate, excursion_summary, post_target_summary, unfilled_summary
+from limit_depth_research import variants as limit_variants, aggregate as limit_aggregate, excursion_summary, post_target_summary, unfilled_summary, paired as limit_pair, DEPTHS
+from market_internal import frozen_regimes, market_regime, REGIME_BASES, REGIMES
 
 MODEL='frozen_order_gate_research_v1'
 SOURCE='strategy_volume_credit_v6'
@@ -186,13 +187,25 @@ def freeze(s,day,recorded,sessions,mode,provenance):
             if p.get('order') not in ('paper','skip') or (p['order']=='paper' and prices is None):
                 raise ValueError('unverified paper order')
             if ev.get('entry_decision') not in ('eligible','watch','skip'):raise ValueError('unknown entry decision')
+            if s.get('decision_policy')=='binary_entry_v1':
+                blockers=ev.get('entry_blockers')
+                if (ev.get('decision_policy')!='binary_entry_v1' or ev['entry_decision'] not in ('eligible','skip')
+                    or not isinstance(blockers,list) or any(not isinstance(x,str) or not x for x in blockers)
+                    or bool(blockers)!=(ev['entry_decision']=='skip') or type(ev.get('research_reference')) is not bool
+                    or (ev['research_reference'] and ev['entry_decision']!='skip')):
+                    raise ValueError('binary entry contract')
             if ev.get('entry_decision')=='eligible' and (p['order']!='paper' or ev.get('rank') not in ('S','A','B') or (ev.get('chart_breakdown') or {}).get('entry_confirmed') is not True):
                 raise ValueError('invalid eligible decision')
             if selected and (p!=row['plan'] or ev!=row['evaluation']): raise ValueError('selected row mismatch')
             parts=ev['components']; missing=[k for k,v in parts.items() if v is None]
             if set(parts)!=set(weights) or any(v is not None and (not number(v) or not 0<=v<=weights[k]) for k,v in parts.items()) or set(missing)!=set(ev['missing_components']): raise ValueError('invalid components')
+            if s.get('decision_policy')=='binary_entry_v1' and (
+                    (ev['entry_decision']=='eligible' and (missing or ev.get('research_reference')))
+                    or (ev['entry_decision']=='skip' and ev.get('rank') in ('S','A','B'))):
+                raise ValueError('binary decision contradicts missing evidence or rank')
             result.append(dict(code=code,strategy=st,selected=selected,base_close=close,price=prices,
                 original_order=p['order'],original_decision=ev['entry_decision'],reason=p.get('reason'),
+                research_reference=ev.get('research_reference') is True,entry_blockers=ev.get('entry_blockers'),
                 chart_confirmed=(ev.get('chart_breakdown') or {}).get('entry_confirmed') is True,
                 stock_direction=tr.get('stock_ma25_direction'),sector_direction=tr.get('sector_ma25_direction'),
                 missing_components=missing,score=ev.get('score'),rank=ev.get('rank'),
@@ -202,7 +215,8 @@ def freeze(s,day,recorded,sessions,mode,provenance):
         if row['strategy'] not in seen: raise ValueError('missing selected strategy')
     return dict(model=MODEL,source_model=SOURCE,official_publication_allowed=False,mode=mode,
         base_date=base,strategy_day=day,generated_at=s['generated_at'],recorded_at=recorded,
-        source_ref=s['source_ref'],source_provenance=provenance,source_digest=digest(s),limit_depth_model='prospective_limit_depth_v1',rows=result,excluded_unmatched=excluded)
+        source_ref=s['source_ref'],source_provenance=provenance,source_digest=digest(s),limit_depth_model='prospective_limit_depth_v1',
+        market_regimes=frozen_regimes(s),rows=result,excluded_unmatched=excluded)
 
 def good_bar(v):
     return isinstance(v,(list,tuple)) and len(v)==5 and all(number(x) for x in v) and v[4]>0 and 0<v[2]<=min(v[0],v[3])<=max(v[0],v[3])<=v[1]
@@ -309,10 +323,13 @@ def review(frozen,bars,sessions,horizon,as_of):
                 p=v.get("price")
                 if v.get("status")=="observed" and p and p["order"]=="paper":
                     rows[-1]["shadow_outcomes"][name]={t:replay(p,series,t) if valid else {"state":"missing"} for t in TARGETS}
-    return dict(model=MODEL,strategy_day=day,end_date=dates[-1],horizon=horizon,official_publication_allowed=False,plan_digest=digest(frozen),rows=rows)
+    return dict(model=MODEL,strategy_day=day,end_date=dates[-1],horizon=horizon,official_publication_allowed=False,plan_digest=digest(frozen),rows=rows,
+                market_regimes=frozen.get('market_regimes'))
 
 def merge_review(old,new):
     if old['plan_digest']!=new['plan_digest'] or old['horizon']!=new['horizon'] or old['end_date']!=new['end_date']: raise ValueError('frozen cohort changed')
+    if old.get('market_regimes') is not None and old['market_regimes']!=new.get('market_regimes'):raise ValueError('frozen market regime changed')
+    new['market_regimes']=old.get('market_regimes')  # never backfill legacy review context
     a={(x['code'],x['strategy']):x for x in old['rows']}
     if len(a)!=len(old['rows']) or set(a)!={(x['code'],x['strategy']) for x in new['rows']}: raise ValueError('review identity changed')
     for x in new['rows']:
@@ -347,6 +364,77 @@ def stats(rows,t):
         post_target=post_target_summary([e for _,_,e in done]),
         unfilled_diagnostics=unfilled_summary([e for _,_,e in events]))
 
+def regime_key(review,basis):
+    evidence=(review.get("market_regimes") or {}).get(basis)
+    if not isinstance(evidence,dict) or evidence.get("status")!="verified":
+        return "unknown"
+    if evidence.get("basis")!=basis or evidence.get("maximum")!=REGIME_BASES[basis] or evidence.get("regime")!=market_regime(evidence.get("score"),REGIME_BASES[basis]):
+        raise ValueError("inconsistent frozen market regime")
+    if not isinstance(evidence.get("base_date"),str) or not evidence["base_date"]<review["strategy_day"]:
+        raise ValueError("market regime not pre-entry")
+    if not aware(evidence["base_date"]+"T15:30:00+09:00")<=aware(evidence["source_ranking_generated_at"])<aware(review["strategy_day"]+"T09:00:00+09:00"):
+        raise ValueError("market regime timestamp not pre-entry")
+    return evidence["regime"]
+
+def compact_regime_pair(pair,horizon,target,scope,regime):
+    """Paired descriptive metrics; stricter primary comparison readiness.
+    Keep costs, stops and fills on both arms and never promote an entry."""
+    n=pair["paired"]; days=pair["paired_sessions"]; p=ADJUSTMENT_POLICY
+    keys=("fills","fill_pct","win_pct","stop_pct","opportunity_after_hypothetical_010pct_cost")
+    a={k:pair["baseline"][k] for k in keys}; b={k:pair["alternative"][k] for k in keys}
+    delta=round(b[keys[-1]]-a[keys[-1]],4) if n else None
+    ready=(n>=p["minimum_paired"] and days>=p["minimum_sessions"] and
+           min(a["fills"],b["fills"])>=p["minimum_fills_each"])
+    primary=horizon==p["primary_horizon"] and target=="target1" and scope=="both_price_gate_pass"
+    if regime=="unknown":status="unknown_regime"
+    elif not primary:status="descriptive_only"
+    elif not ready:status="insufficient_evidence"
+    else:
+        good=(delta>=p["minimum_net_delta_pct"] and b["stop_pct"]<=a["stop_pct"]+p["max_stop_rate_increase_pp"]
+              and b["fill_pct"]>=a["fill_pct"]-p["max_fill_rate_decrease_pp"])
+        status="candidate_for_forward_validation" if good else "retain_baseline"
+    return {**{k:pair[k] for k in ("candidate_pairs","paired","paired_sessions","missing_pairs","ambiguous_pairs")},
+            "baseline":a,"alternative":b,"net_opportunity_delta_pct":delta,"comparison_ready":ready,
+            "review_status":status,"official_publication_allowed":False,"auto_apply":False}
+
+def regime_groups(rows,regimes,horizon):
+    """Sparse stratified report; complete coverage counts including unknown.
+    All data are from the pre-open frozen plan, not the evaluated bars."""
+    recent_days=set(sorted({d for d,_ in rows})[-ADJUSTMENT_POLICY["lookback_signal_sessions"]:])
+    out={}
+    for basis in REGIME_BASES:
+        bins={r:[] for r in REGIMES}
+        for d,row in rows:bins[regimes.get(d,{}).get(basis,"unknown")].append((d,row))
+        items=[]
+        for regime,cohort in bins.items():
+            if not cohort:continue
+            recent=[(d,r) for d,r in cohort if d in recent_days]
+            pairs=[]; best=None; comparable=False
+            for scope in ("all_research_pairs","both_price_gate_pass","both_gates_original_eligible"):
+                pair_rows=[(d,r) for d,r in recent if r["original_decision"]=="eligible"] if scope=="both_gates_original_eligible" else recent
+                for name in DEPTHS:
+                    for target in TARGETS:
+                        x=limit_pair(pair_rows,target,name,scope!="all_research_pairs")
+                        if not x["candidate_pairs"]:continue
+                        item=dict(scope=scope,depth=name,target=target,
+                                  **compact_regime_pair(x,horizon,target,scope,regime))
+                        pairs.append(item)
+                        if item["review_status"] in ("candidate_for_forward_validation","retain_baseline"):
+                            comparable=True
+                        if item["review_status"]=="candidate_for_forward_validation" and (best is None or item["net_opportunity_delta_pct"]>best["net_opportunity_delta_pct"]):
+                            best=item
+            status=("unknown_regime" if regime=="unknown" else "descriptive_only" if horizon!=ADJUSTMENT_POLICY["primary_horizon"] else
+                    "candidate_for_forward_validation" if best else "retain_baseline" if comparable else "insufficient_evidence")
+            items.append(dict(regime=regime,candidates=len(cohort),priced=sum(bool(r["price"]) for _,r in cohort),
+                original_buy_eligible=sum(r["original_decision"]=="eligible" for _,r in cohort),
+                original_no_buy=sum(r["original_decision"]!="eligible" for _,r in cohort),
+                signal_sessions=len({d for d,_ in cohort}),recent_candidates=len(recent),pairs=pairs,
+                best_depth_for_forward_validation=best["depth"] if best else None,review_status=status,
+                official_publication_allowed=False,auto_apply=False))
+        out[basis]=dict(total_candidates=len(rows),known_candidates=len(rows)-len(bins["unknown"]),
+                        unknown_candidates=len(bins["unknown"]),strata=items)
+    return dict(model="preopen_market_regime_limit_v1",basis=out,official_publication_allowed=False,auto_apply=False)
+
 def grouped(reviews,as_of):
     report=[]; seen=set()
     for doc in reviews:
@@ -355,6 +443,7 @@ def grouped(reviews,as_of):
         if key in seen: raise ValueError('duplicate review')
         seen.add(key)
     for h in HORIZONS:
+        regimes={d["strategy_day"]:{b:regime_key(d,b) for b in REGIME_BASES} for d in reviews if d["horizon"]==h}
         cohort=[(d['strategy_day'],r) for d in reviews if d['horizon']==h for r in d['rows']]
         for scope,st in [('selected_stock',None)]+[('independent_strategy',x) for x in STRATEGIES]:
             rows=[(d,r) for d,r in cohort if (r['selected'] if st is None else r['strategy']==st)]
@@ -362,6 +451,7 @@ def grouped(reviews,as_of):
             if any(r.get('original_decision') not in ('eligible','watch','skip') for _,r in rows):raise ValueError('unknown frozen decision')
             buckets={'all':rows,**{'original_'+decision:[(d,r) for d,r in rows if r['original_decision']==decision]
                                   for decision in ('eligible','watch','skip')}}
+            buckets['data_blocked_reference']=[(d,r) for d,r in rows if r['original_decision']=='skip' and r.get('research_reference') is True]
             for label in ATR_BANDS: buckets['atr:'+label]=[(d,r) for d,r in priced if ratio_band(r['price']['atr_ratio'],(.5,.75,1,1.5000000001),ATR_BANDS)==label]
             for label in RR_BANDS: buckets['rr:'+label]=[(d,r) for d,r in priced if ratio_band(r['price']['rr1'],(1,1.5,2),RR_BANDS)==label]
             for k,v in VARIANTS.items():
@@ -376,7 +466,7 @@ def grouped(reviews,as_of):
             shadows={name:{policy:{t:shadow_comparison(recent,name,t,policy) for t in TARGETS}
                            for policy in ("price_gate","entry_decision")} for name in SHADOW_MODELS}
             report.append(dict(horizon=h,scope=scope,strategy=st,limit_depth=limit_aggregate(rows,TARGETS),
-                               entry_adjustment=shadows,cohorts={k:{t:stats(v,t) for t in TARGETS} for k,v in buckets.items()}))
+                               entry_adjustment=shadows,market_regime_research=regime_groups(rows,regimes,h),cohorts={k:{t:stats(v,t) for t in TARGETS} for k,v in buckets.items()}))
     return dict(model=MODEL,as_of=as_of,official_publication_allowed=False,evaluation_status='paper_trial',review_count=len(reviews),variants=VARIANTS,groups=report,policy='price-gate-only counterfactual; never a promoted entry; fixed frozen prices; gross before costs; no weight updates',minimum_resolved=30,minimum_sessions=5,entry_adjustment_policy=ADJUSTMENT_POLICY)
 
 def read(path): return json.loads(path.read_text(encoding='utf8'))

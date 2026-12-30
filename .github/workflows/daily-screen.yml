@@ -646,9 +646,15 @@ jobs:
           else:
               assert evidence["status"] == "unavailable" and evidence["reason"]
           print("Internal market evidence:", evidence["status"])
+          assert v6["decision_policy"] == "binary_entry_v1"
+          assert v6["entry_eligible"] + v6["entry_skipped"] == len(v6["results"])
+          assert 0 <= v6["research_reference_count"] <= v6["entry_skipped"]
           for row in v6["results"]:
               ev = row["evaluation"]
               assert ev["official_publication_allowed"] is False
+              assert ev["decision_policy"] == "binary_entry_v1" and ev["entry_decision"] in ("eligible","skip")
+              assert bool(ev["entry_blockers"]) == (ev["entry_decision"] == "skip")
+              assert not ev["research_reference"] or ev["entry_decision"] == "skip"
               assert "volume_supply" not in ev["components"]
               if ev["components"].get("credit") is None:
                   assert ev["score"] is None and ev["rank"] is None

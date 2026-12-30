@@ -1,6 +1,6 @@
 import copy
 import unittest
-from market_internal import evidence_from_ranking,validate_evidence
+from market_internal import evidence_from_ranking,validate_evidence,combined_evidence_from_ranking,frozen_regimes,market_regime
 BASE="2026-12-23"
 GEN="2026-12-23T18:30:00+09:00"
 
@@ -35,3 +35,39 @@ class InternalTest(unittest.TestCase):
         r=ranking_fixture();e=evidence_from_ranking(r,BASE,GEN)
         with self.assertRaises(ValueError): validate_evidence(e,BASE,GEN,"official")
         with self.assertRaises(ValueError): validate_evidence(e,BASE,"2026-12-23T17:30:00+09:00","provisional")
+
+
+class RegimeTests(unittest.TestCase):
+    def test_scaled_thresholds(self):
+        self.assertEqual([market_regime(x,9) for x in (0,1,2,3,4,5,6,7,8,9)],
+                         ['very_weak','very_weak','weak','weak','neutral','neutral','positive','positive','strong','strong'])
+        self.assertEqual([market_regime(x,15) for x in (0,3,6,9,12,15)],['very_weak','weak','neutral','positive','strong','strong'])
+    def fixture(self):
+        r=ranking_fixture();e=r['results'][0]['market_evaluation']
+        e.update(evaluation_status='ok',official_publication_allowed=True,external_coverage_pct=100,
+                 external_missing_components=[],market_score=8.66,external_score_6=3.66,market_condition='neutral')
+        e['market_score_breakdown']['external']=3.66
+        i=evidence_from_ranking(r,BASE,GEN)
+        return r,i
+    def test_combined_and_internal_independent(self):
+        r,i=self.fixture();c=combined_evidence_from_ranking(r,BASE,GEN,i)
+        self.assertEqual(c['status'],'verified_combined')
+        s=dict(base_date=BASE,generated_at=GEN,source_ranking_status='provisional',
+               market_internal_evidence=i,combined_market_evidence=c,results=[])
+        x=frozen_regimes(s);self.assertEqual(x['domestic9']['score'],5);self.assertEqual(x['combined15']['score'],8.66)
+        s['combined_market_evidence']=None
+        x=frozen_regimes(s);self.assertEqual(x['domestic9']['regime'],'neutral');self.assertEqual(x['combined15']['regime'],'unknown')
+        s['market_internal_evidence']=None
+        self.assertEqual(frozen_regimes(s)['domestic9']['regime'],'unknown')
+    def test_combined_rejects_partial_or_conflict(self):
+        for patch in ({'external_coverage_pct':80},{'external_missing_components':['vix']},
+                      {'official_publication_allowed':False},{'market_score':15},
+                      {'market_condition':'strong'},{'evaluation_status':'stopped'}):
+            r,i=self.fixture();r['results'][0]['market_evaluation'].update(patch)
+            self.assertEqual(combined_evidence_from_ranking(r,BASE,GEN,i)['status'],'unavailable')
+    def test_combined_crosscheck_with_v6(self):
+        r,i=self.fixture();c=combined_evidence_from_ranking(r,BASE,GEN,i)
+        s=dict(base_date=BASE,generated_at=GEN,source_ranking_status='provisional',
+               market_internal_evidence=i,combined_market_evidence=c,
+               results=[{'alternatives':[{'evaluation':{'components':{'market':10}}}]}])
+        self.assertEqual(frozen_regimes(s)['combined15']['regime'],'unknown')
