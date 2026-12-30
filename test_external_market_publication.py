@@ -1,5 +1,7 @@
 """Synthetic fixtures exercise external market scoring and both publication paths."""
 import copy
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -205,8 +207,12 @@ class TestExternalMarketPublication(unittest.TestCase):
         self.run_screener()
         ranking = json.loads((self.output / "strategy_hits_latest.json").read_text())
         ranking["results"][0]["metrics"].pop("ma25_previous")
-        with self.assertRaisesRegex(SystemExit, "mandatory trend disclosure"):
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log), self.assertRaises(SystemExit) as exc:
             validator.validate_official(ranking, self.base_date.isoformat())
+        self.assertEqual(exc.exception.code, 1)
+        self.assertIn("mandatory trend disclosure", log.getvalue())
+        self.assertIn("MA25 values missing/invalid", log.getvalue())
 
     def test_missing_component_fails_closed_and_preserves_coverage(self):
         runner.main()
