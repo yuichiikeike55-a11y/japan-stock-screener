@@ -1425,17 +1425,33 @@ def score_v6(row,plan,window,atr,v5_evaluation,credit=None):
         final=min(raw,cap) if complete else None
         rank=next(l for cutoff,l in zip((90,80,70,60,50,0),LABELS) if final>=cutoff) if complete else None
         eligible=(complete and chart["entry_confirmed"] and plan.get("order")=="paper" and rank in ("S","A","B"))
-        decision="eligible" if eligible else "watch" if not complete and chart and chart["entry_confirmed"] and plan.get("order")=="paper" and cap is not None and cap>=70 else "skip"
+        # Binary current v6 entry decision. Preserve incomplete, otherwise
+        # promising configurations only as a research cohort, never a buy.
+        research_reference=bool(not complete and chart and chart["entry_confirmed"]
+            and plan.get("order")=="paper" and cap is not None and cap>=70)
+        decision="eligible" if eligible else "skip"
+        blockers=[]
+        if not eligible:
+            blockers.extend("missing:"+k for k in missing)
+            if not directions:blockers.append("trend_unconfirmed")
+            if contract.get("matched") is not True:blockers.append("strategy_screen_not_matched")
+            if not chart or not chart["entry_confirmed"]:blockers.append("strategy_confirmation_required")
+            if plan.get("order")!="paper":blockers.append("price_gate:"+str(plan.get("reason") or "not_eligible"))
+            if rank not in ("S","A","B") and complete:blockers.append("below_buy_rank")
+            if cap is None:blockers.append("missing_score_cap")
+            if not blockers:blockers.append("entry_not_eligible")
         return dict(model=V6_MODEL,score=final,raw_score=raw,max_score=maximum,components=parts,
                     weights=V6_WEIGHTS,chart_breakdown=chart,credit_evaluation=credit,
                     order_breakdown=v5_evaluation.get("order_breakdown"),screen_contract=contract,
                     score_cap=cap,cap_reasons=reasons,missing_components=missing,rank=rank,
-                    entry_decision=decision,official_publication_allowed=False)
+                    entry_decision=decision,decision_policy="binary_entry_v1",entry_blockers=blockers,
+                    research_reference=research_reference,official_publication_allowed=False)
     except (KeyError,TypeError,ValueError,OverflowError):
         return dict(model=V6_MODEL,score=None,raw_score=None,max_score=0,components={k:None for k in V6_WEIGHTS},
                     weights=V6_WEIGHTS,chart_breakdown=None,credit_evaluation=credit,
                     score_cap=None,cap_reasons=["unverified_strategy_inputs"],missing_components=list(V6_WEIGHTS),
-                    rank=None,entry_decision="skip",official_publication_allowed=False)
+                    rank=None,entry_decision="skip",decision_policy="binary_entry_v1",
+                    entry_blockers=["unverified_strategy_inputs"],research_reference=False,official_publication_allowed=False)
 
 
 def evaluate_v6_strategies(row,atr,window,v5_result,credit=None):
