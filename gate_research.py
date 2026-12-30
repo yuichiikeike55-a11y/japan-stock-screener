@@ -6,7 +6,7 @@ from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from limit_depth_research import variants as limit_variants, aggregate as limit_aggregate, excursion_summary, post_target_summary
+from limit_depth_research import variants as limit_variants, aggregate as limit_aggregate, excursion_summary, post_target_summary, unfilled_summary
 
 MODEL='frozen_order_gate_research_v1'
 SOURCE='strategy_volume_credit_v6'
@@ -147,7 +147,8 @@ def shadow_comparison(rows,name,target,scope):
                     win_pct=pct(sum(e["return_pct"]>0 for e in filled),len(filled)),
                     opportunity_pct=round(statistics.mean(raw),4) if raw else None,
                     net_opportunity_pct=round(statistics.mean(net),4) if net else None,
-                    excursions=excursion_summary(filled),post_target=post_target_summary(filled))
+                    excursions=excursion_summary(filled),post_target=post_target_summary(filled),
+                    unfilled_diagnostics=unfilled_summary(events))
     a,b=side(1),side(2);n=len(paired);days=len(set(p[0] for p in paired));pol=ADJUSTMENT_POLICY
     delta=round(b["net_opportunity_pct"]-a["net_opportunity_pct"],4) if n else None
     ready=n>=pol["minimum_paired"] and days>=pol["minimum_sessions"] and min(a["fills"],b["fills"])>=pol["minimum_fills_each"]
@@ -210,7 +211,18 @@ def replay(p,series,target):
     b,s,t=p['buy'],p['stop'],p[target]; o,h,l,c,_=series[0]
     # Existing paper policy: cancel if open through stop; not a fill guarantee.
     if o<=s: return {'state':'gap_below_stop'}
-    if l>b: return {'state':'unfilled'}
+    if l>b:
+        # Entry orders are valid on the entry session only. Later touches
+        # describe the price path, not a delayed entry or a missed profit.
+        def pct(x):return round(100*(x/b-1),4)
+        observation=dict(method="unfilled_limit_target_path_v1",
+            first_day_target_hit=h>=t, opened_at_or_above_target=o>=t,
+            first_day_gap_pct=pct(l),first_day_gap_atr=round((l-b)/p["atr14"],4),
+            horizon_complete=all(good_bar(v) for v in series),
+            horizon_target_hit=None)
+        if observation["horizon_complete"]:
+            observation["horizon_target_hit"]=any(v[1]>=t for v in series)
+        return dict(state="unfilled",unfilled_observation=observation)
     entry=min(o,b)
     best=possible_best=worst=possible_worst=entry
     def known(px):
@@ -331,7 +343,8 @@ def stats(rows,t):
         opportunity_expectancy_pct=mean(returns+[0]*(counts['unfilled']+counts['gap_below_stop'])),ambiguous_win_bounds_pct=[pct(winners,n+counts['ambiguous']),pct(winners+counts['ambiguous'],n+counts['ambiguous'])] if n+counts['ambiguous'] else None,
         stopped_recovery_known=len(known),stopped_recovery_pct=pct(sum(known),len(known)),later_target_known=len(later),later_target_pct=pct(sum(later),len(later)),forward_mean_pct=mean([r['forward_pct'] for _,r in rows if r['forward_pct'] is not None]),
         comparison_ready=n>=30 and ds>=5,excursions=excursion_summary([e for _,_,e in done]),
-        post_target=post_target_summary([e for _,_,e in done]))
+        post_target=post_target_summary([e for _,_,e in done]),
+        unfilled_diagnostics=unfilled_summary([e for _,_,e in events]))
 
 def grouped(reviews,as_of):
     report=[]; seen=set()
