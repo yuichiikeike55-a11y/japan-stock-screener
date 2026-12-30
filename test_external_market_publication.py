@@ -15,6 +15,7 @@ import market_data_runner as runner
 from market_data.external_conditions import COMPONENTS, index_points, vix_points
 import screener
 import validate_screening_output as validator
+from sector_indices import SECTORS
 from scripts.export_stock_json import main as export
 
 
@@ -34,7 +35,7 @@ class TestExternalMarketPublication(unittest.TestCase):
         }
         self.metrics = pd.DataFrame({
             "code": ["1234"], "close": [110], "previous_close": [100],
-            "ma25": [105], "ma25_direction": ["up"],
+            "ma25": [105], "ma25_previous": [104], "ma25_slope": [1], "ma25_direction": ["up"],
             "base_date": [self.base_date.isoformat()],
         })
 
@@ -43,6 +44,11 @@ class TestExternalMarketPublication(unittest.TestCase):
         self.root = Path(directory.name)
         self.output = self.root / "output"
         self.output.mkdir()
+        # Validation reads the same working-directory sector artifact used by production.
+        # Keep all synthetic files in the isolated temporary workspace.
+        original_cwd = Path.cwd()
+        os.chdir(self.root)
+        self.addCleanup(os.chdir, original_cwd)
         self.market = self.root / "market.json"
         self.stock = {
             "code": "1234", "name": "Synthetic",
@@ -58,8 +64,20 @@ class TestExternalMarketPublication(unittest.TestCase):
             self.stock[f"{section}_evaluation"] = {
                 field: points, "evaluation_status": "ok",
             }
+        base = self.base_date.isoformat()
+        sector_rows = [
+            dict(sector=item["sector"], base_date=base, ma25=100,
+                 ma25_previous=99, ma25_slope=1, ma25_direction="up",
+                 return_1d_pct=1.0, return_5d_pct=2.0)
+            for item in SECTORS
+        ]
+        self.assertEqual(len(sector_rows), 18)
+        (self.output / "sector_indices_latest.json").write_text(json.dumps(
+            dict(latest_base_date=base, sector_count=18, processed_count=18,
+                 failure_count=0, results=sector_rows), ensure_ascii=False))
         self.stock["sector_evaluation"].update(
-            base_date=self.base_date.isoformat(), sector_count=18
+            sector_rows[0], sector_base_date=base, sector_count=18,
+            normalized_sector=sector_rows[0]["sector"]
         )
 
         self.enterContext(patch.dict(os.environ, {
@@ -157,6 +175,16 @@ class TestExternalMarketPublication(unittest.TestCase):
                 self.export("provisional")
                 path = self.output / "stocks_provisional" / "1234.json"
                 self.assertEqual(json.loads(path.read_text()), stock)
+                summary = json.loads((self.output / "plugin" / "provisional.json").read_text())
+                self.assertEqual(summary["base_date"], ranking["base_date"])
+                self.assertEqual(summary["publication_status"], "provisional")
+                self.assertEqual([r["code"] for r in summary["results"]], ["1234"])
+                self.assertEqual(summary["results"][0]["trend_summary"], stock["trend_summary"])
+                self.assertEqual(summary["trend_table_markdown"], ranking["trend_table_markdown"])
+                with patch.dict(os.environ, BASE_DATE="1900-01-01"):
+                    with self.assertRaisesRegex(SystemExit, "基準日"):
+                        self.export("provisional")
+                self.assertEqual(json.loads(path.read_text()), stock)
                 self.assertEqual(official_path.read_bytes(), original)
 
         with patch.dict(os.environ, SCREENER_RUN_MODE="evening"):
@@ -166,7 +194,19 @@ class TestExternalMarketPublication(unittest.TestCase):
         self.assertEqual(empty["results"], [])
         self.export("provisional")
         self.assertFalse(path.exists())
+        summary = json.loads((self.output / "plugin" / "provisional.json").read_text())
+        self.assertEqual(summary["unique_stock_count"], 0)
+        self.assertEqual(summary["results"], [])
         self.assertEqual(official_path.read_bytes(), original)
+        self.assertEqual(json.loads(individual.read_text()), json.loads(original)["results"][0])
+
+    def test_incomplete_trend_fixture_is_rejected_not_repaired(self):
+        runner.main()
+        self.run_screener()
+        ranking = json.loads((self.output / "strategy_hits_latest.json").read_text())
+        ranking["results"][0]["metrics"].pop("ma25_previous")
+        with self.assertRaisesRegex(SystemExit, "mandatory trend disclosure"):
+            validator.validate_official(ranking, self.base_date.isoformat())
 
     def test_missing_component_fails_closed_and_preserves_coverage(self):
         runner.main()

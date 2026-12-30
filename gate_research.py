@@ -6,7 +6,7 @@ from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from limit_depth_research import variants as limit_variants, aggregate as limit_aggregate
+from limit_depth_research import variants as limit_variants, aggregate as limit_aggregate, excursion_summary
 
 MODEL='frozen_order_gate_research_v1'
 SOURCE='strategy_volume_credit_v6'
@@ -146,7 +146,8 @@ def shadow_comparison(rows,name,target,scope):
                     fill_pct=pct(len(filled),len(events)),stop_pct=pct(sum(e["state"]=="stop" for e in filled),len(filled)),
                     win_pct=pct(sum(e["return_pct"]>0 for e in filled),len(filled)),
                     opportunity_pct=round(statistics.mean(raw),4) if raw else None,
-                    net_opportunity_pct=round(statistics.mean(net),4) if net else None)
+                    net_opportunity_pct=round(statistics.mean(net),4) if net else None,
+                    excursions=excursion_summary(filled))
     a,b=side(1),side(2);n=len(paired);days=len(set(p[0] for p in paired));pol=ADJUSTMENT_POLICY
     delta=round(b["net_opportunity_pct"]-a["net_opportunity_pct"],4) if n else None
     ready=n>=pol["minimum_paired"] and days>=pol["minimum_sessions"] and min(a["fills"],b["fills"])>=pol["minimum_fills_each"]
@@ -211,15 +212,41 @@ def replay(p,series,target):
     if o<=s: return {'state':'gap_below_stop'}
     if l>b: return {'state':'unfilled'}
     entry=min(o,b)
+    best=possible_best=worst=possible_worst=entry
+    def known(px):
+        nonlocal best,possible_best,worst,possible_worst
+        best=max(best,px); possible_best=max(possible_best,px)
+        worst=min(worst,px); possible_worst=min(possible_worst,px)
     def done(state,px,i):
-        return dict(state=state,entry=entry,exit=px,day=i,return_pct=round(100*(px/entry-1),4),r_multiple=round((px-entry)/(b-s),4))
+        known(px)
+        def pct(x): return round(100*(x/entry-1),4)
+        return dict(state=state,entry=entry,exit=px,day=i,return_pct=pct(px),r_multiple=round((px-entry)/(b-s),4),
+            excursion=dict(method="daily_ohlc_holding_bounds_v1",
+                mfe_pct_min=pct(best),mfe_pct_max=pct(possible_best),
+                mae_pct_min=pct(possible_worst),mae_pct_max=pct(worst)))
     for i,v in enumerate(series,1):
         if not good_bar(v): return dict(state='missing',entry=entry)
         o,h,l,c,_=v
         if i>1 and (o<=s or o>=t): return done('stop' if o<=s else 'target',o,i)
+        from_open=i>1 or o<=b
+        if from_open: known(o)
         if h>=t and (l<=s or (i==1 and o>b and c<t)): return dict(state='ambiguous',entry=entry,day=i)
-        if l<=s: return done('stop',s,i)
-        if h>=t: return done('target',t,i)
+        if l<=s:
+            # The high may precede entry or follow the stop. The stop
+            # itself is known; prices below it do not belong to the trade.
+            possible_best=max(possible_best,h)
+            return done('stop',s,i)
+        if h>=t:
+            # The low may precede entry or follow the target. The target
+            # itself is known; prices above it do not belong to the trade.
+            possible_worst=min(possible_worst,l)
+            return done('target',t,i)
+        # Full held bar: H/L are both known. For a limit filled after
+        # the open, the day's high may precede entry; low and close are
+        # observed at/after fill in the no-exit path.
+        known(l); known(c)
+        if from_open: known(h)
+        else: possible_best=max(possible_best,h)
     return done('mark',series[-1][3],len(series))
 
 def review(frozen,bars,sessions,horizon,as_of):
@@ -285,7 +312,7 @@ def stats(rows,t):
         fill_pct=pct(filled,assessed),win_pct=pct(winners,n),stop_pct=pct(counts['stop'],n),expectancy_pct=mean(returns),mean_r=mean([e['r_multiple'] for _,_,e in done]),worst_return_pct=min(returns) if returns else None,
         opportunity_expectancy_pct=mean(returns+[0]*(counts['unfilled']+counts['gap_below_stop'])),ambiguous_win_bounds_pct=[pct(winners,n+counts['ambiguous']),pct(winners+counts['ambiguous'],n+counts['ambiguous'])] if n+counts['ambiguous'] else None,
         stopped_recovery_known=len(known),stopped_recovery_pct=pct(sum(known),len(known)),later_target_known=len(later),later_target_pct=pct(sum(later),len(later)),forward_mean_pct=mean([r['forward_pct'] for _,r in rows if r['forward_pct'] is not None]),
-        comparison_ready=n>=30 and ds>=5)
+        comparison_ready=n>=30 and ds>=5,excursions=excursion_summary([e for _,_,e in done]))
 
 def grouped(reviews,as_of):
     report=[]; seen=set()

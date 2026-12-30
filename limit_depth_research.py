@@ -24,6 +24,30 @@ def variants(price, base_close):
             price_gate_pass=.75<=at<=1.5 and rr>=1.5)
     return out
 
+def excursion_summary(events):
+    """Signed MFE/MAE bounds on resolved simulated fills only.
+    Missing legacy fields are not backfilled or treated as zero.
+    """
+    done=[e for e in events if e.get("state") in RESOLVED]
+    fields=("mfe_pct_min","mfe_pct_max","mae_pct_min","mae_pct_max")
+    known=[]; exact=0
+    for e in done:
+        x=e.get("excursion")
+        if not isinstance(x,dict) or x.get("method")!="daily_ohlc_holding_bounds_v1":
+            continue
+        values=[x.get(k) for k in fields]
+        if not all(type(v) in (int,float) and math.isfinite(v) for v in values):
+            continue
+        lo,hi,adlo,adhi=values
+        if not 0<=lo<=hi or not adlo<=adhi<=0:
+            continue
+        known.append(x)
+        exact+=lo==hi and adlo==adhi
+    return dict(method="daily_ohlc_holding_bounds_v1",resolved=len(done),known=len(known),
+                exact=exact,bounded=len(known)-exact,unavailable=len(done)-len(known),
+                **{"mean_"+k:round(statistics.mean(x[k] for x in known),4) if known else None
+                   for k in fields})
+
 def paired(rows,target,name,require_gate=False):
     """Equal opportunity denominator, only pairs known on both sides."""
     def mean(xs): return round(statistics.mean(xs),4) if xs else None
@@ -47,7 +71,8 @@ def paired(rows,target,name,require_gate=False):
         return dict(fills=len(filled),fill_pct=round(100*len(filled)/len(events),2) if events else None,
             win_pct=round(100*sum(e["return_pct"]>0 for e in filled)/len(filled),2) if filled else None,
             mean_filled_pct=mean([e["return_pct"] for e in filled]),
-            opportunity_pct=mean(opp),opportunity_after_hypothetical_010pct_cost=mean(net))
+            opportunity_pct=mean(opp),opportunity_after_hypothetical_010pct_cost=mean(net),
+            excursions=excursion_summary(filled))
     baseline,alternative=side(1),side(2)
     n=len(pairs); days=len({x[0] for x in pairs})
     return dict(candidate_pairs=eligible,paired=n,missing_pairs=missing,ambiguous_pairs=ambiguous,paired_sessions=days,

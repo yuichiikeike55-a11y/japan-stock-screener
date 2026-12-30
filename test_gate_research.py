@@ -57,6 +57,59 @@ class GateTests(unittest.TestCase):
             self.assertEqual(out['plan_count'],2);self.assertEqual(out['review_count'],1)
             self.assertEqual(out['groups'][0]['cohorts']['original_skip']['target1']['stop_pct'],100)
             saved=read(root/'plans'/f'{DAY}.json');self.assertEqual(saved['strategy_day'],DAY)
+class ExcursionTests(unittest.TestCase):
+    def setUp(self):
+        self.price=frozen()["rows"][0]["price"]
+
+    def metric(self, series, target="target1"):
+        return replay(self.price, series, target)["excursion"]
+
+    def test_full_bar_exact(self):
+        self.assertEqual(self.metric([[100,108,97,103,1000]]),
+            dict(method="daily_ohlc_holding_bounds_v1",
+                 mfe_pct_min=8,mfe_pct_max=8,mae_pct_min=-3,mae_pct_max=-3))
+
+    def test_intraday_entry_high_may_precede_fill(self):
+        x=self.metric([[105,109,98,102,1000]])
+        self.assertEqual((x["mfe_pct_min"],x["mfe_pct_max"],x["mae_pct_min"],x["mae_pct_max"]),(2,9,-2,-2))
+
+    def test_stop_day_high_may_follow_exit(self):
+        x=self.metric([[100,107,93,99,1000]])
+        self.assertEqual((x["mfe_pct_min"],x["mfe_pct_max"],x["mae_pct_min"],x["mae_pct_max"]),(0,7,-5,-5))
+
+    def test_target_day_low_may_follow_exit(self):
+        x=self.metric([[100,114,97,111,1000]])
+        self.assertEqual((x["mfe_pct_min"],x["mfe_pct_max"],x["mae_pct_min"],x["mae_pct_max"]),(10,10,-3,0))
+
+    def test_open_gap_exit_ignores_rest_of_bar_and_later_days(self):
+        x=self.metric([[100,105,98,103,1000],[90,150,70,120,1000],[120,150,88,120,1000]])
+        self.assertEqual((x["mfe_pct_min"],x["mfe_pct_max"],x["mae_pct_min"],x["mae_pct_max"]),(5,5,-10,-10))
+
+    def test_unknown_missing_no_fill_do_not_get_excursions(self):
+        for series in ([[100,111,94,108,1000]], [[102,108,101,105,1000]], [[94,110,90,108,1000]], [[100,104,99,102,1000],None]):
+            self.assertNotIn("excursion",replay(self.price,series,"target1"))
+
+    def test_legacy_resolved_preserved_and_explicitly_unknown(self):
+        d=review(frozen(),bars([[100,108,97,103,1000]]),DATES,1,DAY)
+        new=copy.deepcopy(d)
+        for row in d["rows"]:
+            for e in row["outcomes"].values():
+                e.pop("excursion")
+        m=merge_review(d,new)
+        x=stats([(DAY,m["rows"][0])],"target1")["excursions"]
+        self.assertEqual((x["resolved"],x["known"],x["unavailable"]),(1,0,1))
+        self.assertIsNone(x["mean_mfe_pct_min"])
+
+    def test_summary_known_bound_exact_counts(self):
+        from limit_depth_research import excursion_summary
+        a=replay(self.price,[[100,108,97,103,1000]],"target1")
+        b=replay(self.price,[[105,109,98,102,1000]],"target1")
+        legacy={"state":"mark"}
+        amb={"state":"ambiguous"}
+        x=excursion_summary([a,b,legacy,amb])
+        self.assertEqual((x["resolved"],x["known"],x["exact"],x["bounded"],x["unavailable"]),(3,2,1,1,1))
+        self.assertEqual((x["mean_mfe_pct_min"],x["mean_mfe_pct_max"]),(5,8.5))
+
 class EntryAdjustmentTests(unittest.TestCase):
     def source_with_shadow(self):
         s=source();r=s["results"][0];a=r["alternatives"][0]

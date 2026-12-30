@@ -42,3 +42,37 @@ provisional guardrails, not statistical proof or a profitability guarantee.
 Any candidate requires separate subsequent out-of-sample observations and
 review; never automatically change the production score, policy, or execute
 an actual order. With insufficient observations retain the baseline.
+
+## Excursion diagnostics (MFE/MAE, paper only)
+
+Record signed percent ranges from the simulated fill to the stop, target or
+horizon mark, separately for target 1/2. MFE is nonnegative; MAE is nonpositive.
+For example, a high on the day a stop is hit may occur after the exit, so it
+only expands the possible MFE bound; it is not a confirmed profit. A high
+before an intraday limit fill is likewise uncertain. For gap exits only the
+opening execution price counts; later prices on that bar are excluded.
+A fully held bar gives exact high/low, and mark close is known. Unfilled,
+cancelled, ambiguous or missing paths do not get excursions. Already-frozen
+resolved review records remain immutable, including when they predate this
+diagnostic. Never infer real trade excursions from paper plans.
+
+The new additive `excursions` aggregate in each target/cohort and paired
+baseline/alternative arm reports resolved, known, exact, bounded and
+unavailable counts, plus means of the lower/upper MFE and MAE bounds on the
+same known subset. The fields with no evidence are null, not zero; intervals
+are bounds, not a probability estimate. Keep entry-adjustment comparisons,
+ATR/RR eligibility, publication gates and the minimum sample thresholds
+unchanged. These paper-only results can help distinguish stop following
+normal volatility from genuine trend failure; do not adjust orders automatically.
+
+## CI integration
+
+All validated trend fixtures now contain real (synthetic) date-aligned current
+and previous MA25 values, and an internally consistent 18-sector snapshot. The
+publication/export integration test checks valid, missing trend, wrong date,
+empty provisional and preservation of prior official artifacts in a temporary
+workspace. The public historical JSON predates the mandatory trend fields; do
+not rewrite it or weaken the validator for CI. Run the complete regression and
+research suites with dependency installation in the public read-only PR
+workflow; no market data, private portfolio files, or generated output is
+uploaded. Production source pin and daily private caller remain unchanged.
