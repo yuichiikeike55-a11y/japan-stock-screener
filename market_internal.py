@@ -96,3 +96,85 @@ def validate_evidence(evidence,base_date,snapshot_generated_at,source_ranking_st
         or not aware(base_date+"T15:30:00+09:00")<=aware(evidence["source_ranking_generated_at"])<=aware(snapshot_generated_at)):
         raise ValueError("unverified internal market evidence")
     return verify_internal(evidence["metrics"],evidence["breakdown"],evidence["internal_score_9"],base_date)
+
+# Research-only market stratification: never an entry gate or a score change.
+REGIME_MODEL="preopen_market_regime_v1"
+REGIME_BASES={"domestic9":9,"combined15":15}
+REGIMES=("strong","positive","neutral","weak","very_weak","unknown")
+
+def market_regime(score,maximum):
+    if maximum not in REGIME_BASES.values() or not num(score) or not 0<=score<=maximum:
+        raise ValueError("invalid regime score")
+    # Equivalent to existing full-market thresholds 12/9/6/3 out of 15.
+    # Domestic 9-point integer evidence is a separate research proxy.
+    return next(label for cutoff,label in zip((12,9,6,3,0),REGIMES)
+                if score*15>=cutoff*maximum)
+
+def combined_evidence_from_ranking(ranking,base_date,generated_at,internal):
+    """Take combined score ONLY from same-run validated full-market results.
+    Never infer a full market score from internal breadth or external fragments."""
+    def absent(reason):
+        return dict(schema=REGIME_MODEL,status="unavailable",base_date=base_date,reason=reason)
+    try:
+        status=ranking["publication_status"]
+        score,_=validate_evidence(internal,base_date,generated_at,status)
+        if ranking["base_date"]!=base_date or ranking["generated_at"]!=internal["source_ranking_generated_at"]:
+            return absent("ranking_evidence_mismatch")
+        values=[]
+        for row in ranking["results"]:
+            e=row["market_evaluation"]; total=e["market_score"]; ext=e["external_score_6"]
+            if (e.get("evaluation_status")!="ok" or e.get("official_publication_allowed") is not True
+                    or e.get("external_coverage_pct")!=100 or e.get("external_missing_components")!=[]
+                    or not num(ext) or not 0<=ext<=6 or not num(total) or not 0<=total<=15
+                    or not math.isclose(total,score+ext,abs_tol=1e-8)
+                    or e["market_score_breakdown"].get("external")!=ext
+                    or e.get("market_condition")!=market_regime(total,15)):
+                return absent("combined_market_not_fully_verified")
+            values.append((total,ext))
+        if not values or any(v!=values[0] for v in values):
+            return absent("combined_market_inconsistent")
+        total,ext=values[0]
+        return dict(schema=REGIME_MODEL,status="verified_combined",base_date=base_date,
+            source_ranking_generated_at=ranking["generated_at"],source_ranking_status=status,
+            internal_score_9=score,external_score_6=ext,total_score_15=total)
+    except (KeyError,TypeError,ValueError,ArithmeticError,OverflowError):
+        return absent("combined_market_missing_or_invalid")
+
+def frozen_regimes(snapshot):
+    """Freeze only evidence already in the pre-open source. Distinct bases."""
+    base=snapshot["base_date"]
+    def absent(basis,reason):
+        return dict(basis=basis,base_date=base,status="unavailable",score=None,
+                    maximum=REGIME_BASES[basis],regime="unknown",reason=reason,source_ranking_generated_at=None)
+    output={basis:absent(basis,"regime_evidence_not_recorded") for basis in REGIME_BASES}
+    e=snapshot.get("market_internal_evidence")
+    try:
+        score,_=validate_evidence(e,base,snapshot["generated_at"],snapshot["source_ranking_status"])
+    except (KeyError,TypeError,ValueError,ArithmeticError,OverflowError):
+        output["domestic9"]=absent("domestic9","internal_evidence_unavailable_or_invalid")
+        output["combined15"]=absent("combined15","internal_evidence_unavailable_or_invalid")
+        return output
+    def valid(basis,score):
+        mx=REGIME_BASES[basis]
+        return dict(basis=basis,base_date=base,status="verified",score=score,maximum=mx,
+                    regime=market_regime(score,mx),reason=None,
+                    source_ranking_generated_at=e["source_ranking_generated_at"])
+    output["domestic9"]=valid("domestic9",score)
+    c=snapshot.get("combined_market_evidence")
+    try:
+        if (not isinstance(c,dict) or c.get("schema")!=REGIME_MODEL or c.get("status")!="verified_combined"
+            or c.get("base_date")!=base or c.get("source_ranking_generated_at")!=e["source_ranking_generated_at"]
+            or c.get("source_ranking_status")!=snapshot["source_ranking_status"]
+            or c.get("internal_score_9")!=score or not num(c.get("external_score_6"))
+            or not 0<=c["external_score_6"]<=6 or not num(c.get("total_score_15"))
+            or not math.isclose(c["total_score_15"],score+c["external_score_6"],abs_tol=1e-8)):
+            raise ValueError("combined score not verified")
+        for r in snapshot["results"]:
+            for a in r["alternatives"]:
+                p=a["evaluation"]["components"]["market"]
+                if p is not None and (not num(p) or not math.isclose(p,c["total_score_15"]*10/15,abs_tol=1e-8)):
+                    raise ValueError("combined score contradicts source points")
+        output["combined15"]=valid("combined15",c["total_score_15"])
+    except (KeyError,TypeError,ValueError,ArithmeticError,OverflowError):
+        output["combined15"]=absent("combined15","combined_evidence_unavailable_or_invalid")
+    return output
