@@ -19,6 +19,6 @@ jobs:
       # Exercise valid, invalid, wrong-date and empty cases with isolated synthetic data
       # in test_external_market_publication, not with stale production outputs.
       - name: Run complete research integration suite (synthetic; read-only)
-        run: python -m unittest test_phase_one test_sector_recovery test_trend_contract test_order_optimizer test_market_internal test_gate_research test_limit_depth_research
+        run: python -m unittest test_phase_one test_sector_recovery test_trend_contract test_order_optimizer test_market_internal test_gate_research test_limit_depth_research test_morning_gate
       - name: Ensure regression tests did not mutate published outputs
         run: git diff --exit-code -- output

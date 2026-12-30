@@ -48,6 +48,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          # A queued schedule may predate a previous publication commit. Read the
+          # newest private main at the start of a publishing run; dry-runs keep their ref.
+          ref: ${{ inputs.publish && github.ref == 'refs/heads/main' && 'refs/heads/main' || github.sha }}
 
       - name: Checkout public source
         uses: actions/checkout@v4
