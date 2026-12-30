@@ -100,3 +100,42 @@ Preserve previously resolved events byte-for-byte at the event level; do not
 reconstruct historical diagnostics. Do not modify target prices, stop prices,
 scoring, ranking, or execution. No statistics-based changes before adequate
 independent forward observations and a separate decision.
+
+## Unfilled opportunity diagnostics (paper only)
+
+An entry limit is valid on the first session only. If its low remains above
+the frozen buy price, the simulated order is unfilled, even if later sessions
+cross the buy. Record the first-session low-to-buy distance in percent and ATR
+units, whether the selected target was touched and whether the market opened
+at or above that target. Opening beyond the target is a separate descriptive
+category, not an executable missed profit. Observe a target touch within the
+full 1/3/5-session horizon only when all its bars pass the validation; a
+missing later bar is not a non-touch. A touch is price evidence, not a fill,
+profit, winning trade, or reason to raise a buy order.
+
+Report separately per target/cohort/scope/horizon and frozen paired arm:
+the count of unfilled opportunities, known/legacy-unknown observations, first
+day target hits (opening at/above target and intraday subcounts), complete
+horizon observations, missing horizon evidence, horizon hits, and mean entry
+distance. The unfilled target-touch rates use only observed unfilled cases;
+the all-opportunity missed-target rates divide the hits by assessed
+opportunities minus unfilled cases with unknown respective observations.
+Ambiguous entries and canceled gaps are not missed targets. Display coverage
+alongside every rate; a zero denominator is null, not zero. On recorded
+unfilled events do not backfill this new observation from later data.
+
+For each frozen shallow/deep pair, separately count baseline unfilled
+opportunities, alternative fills, targets, stops, horizon marks and net
+positive/nonpositive fills using the predeclared 0.10% hypothetical cost.
+The recovery rate denominator is paired baseline unfilled opportunities;
+the mean net opportunity return assigns zero to an alternative no-fill or
+cancellation. Missing and ambiguous pairs remain excluded from both arms.
+Always show the existing all-pair and both-price-gates-passed splits, fill
+rates, stop rates, and net opportunity returns together. No live order or
+entry score changes; keep the existing sample gates and periodic review.
+
+Original decisions must be one of eligible, watch, or skip. Report
+`original_watch` separately from `original_eligible` and `original_skip`;
+the three groups partition the all-candidate cohort. Watch is not a buy,
+nor is it counted as skip. It may have a paper price but missing market or
+credit evidence. The additive bucket does not change any actual order gate.

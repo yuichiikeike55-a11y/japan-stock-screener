@@ -37,6 +37,27 @@ class DepthTests(unittest.TestCase):
         p=frozen()['rows'][0]['price']
         self.assertNotIn('shallower_010',variants(p,101))
         self.assertEqual(variants({**p,'stop':99},101),{})
+    def test_frozen_shallower_recovery_is_paired_not_market_high(self):
+        d=review(frozen(),bars([[102,111,101,111,1000]]),DATES,1,DAY)
+        r=d['rows'][0]; x=paired([(DAY,r)],'target1','shallower_010')
+        self.assertEqual(x['baseline']['unfilled_diagnostics']['first_day_target_hits'],1)
+        self.assertEqual(x['alternative']['fills'],1)
+        m=x['unfilled_recovery']
+        self.assertEqual((m['baseline_unfilled'],m['alternative_fills'],m['alternative_targets'],
+                          m['alternative_stops'],m['alternative_net_positive']),(1,1,1,0,1))
+        self.assertAlmostEqual(m['mean_alternative_net_opportunity_pct'],8.8109,places=4)
+        self.assertFalse(x['comparison_ready'])
+        self.assertEqual(paired([(DAY,r)],'target1','shallower_010',True)['unfilled_recovery']['baseline_unfilled'],0)
+
+    def test_recovery_can_stop_and_is_not_profit(self):
+        d=review(frozen(),bars([[102,109,101,105,1000],[96,99,94,96,1000],[98,101,96,100,1000]]),DATES,3,DATES[3])
+        r=d['rows'][0]; x=paired([(DAY,r)],'target1','shallower_010')
+        m=x['unfilled_recovery']
+        self.assertEqual((m['baseline_unfilled'],m['alternative_fills'],m['alternative_stops'],
+                          m['alternative_net_positive'],m['alternative_net_nonpositive']),(1,1,1,0,1))
+        self.assertEqual(x['alternative']['stop_pct'],100)
+        self.assertLess(m['mean_alternative_net_opportunity_pct'],0)
+
     def test_review_immutable(self):
         f=frozen(); old=review(f,bars([[102,108,100,105,1000]]),DATES,1,DAY)
         new=review(f,bars([[102,108,95,105,1000]]),DATES,1,DAY)
