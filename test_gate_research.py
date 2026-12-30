@@ -181,6 +181,60 @@ class PostTargetTests(unittest.TestCase):
         self.assertIn("post_target",g["limit_depth"]["all_research_pairs"]["shallower_010"]["target1"]["baseline"])
         self.assertIn("post_target",g["entry_adjustment"]["strategy_entry"]["price_gate"]["target1"]["baseline"])
 
+class UnfilledOpportunityTests(unittest.TestCase):
+    def setUp(self):
+        self.price=frozen()["rows"][0]["price"]
+
+    def test_open_beyond_target_and_gap(self):
+        e=replay(self.price,[[112,115,111,114,1000]],"target1")
+        self.assertEqual(e["state"],"unfilled")
+        x=e["unfilled_observation"]
+        self.assertTrue(x["first_day_target_hit"])
+        self.assertTrue(x["opened_at_or_above_target"])
+        self.assertEqual((x["first_day_gap_pct"],x["first_day_gap_atr"]),(11,1.1))
+        self.assertTrue(x["horizon_target_hit"])
+        self.assertNotIn("return_pct",e)
+
+    def test_later_touch_is_not_a_same_day_miss_or_delayed_entry(self):
+        e=replay(self.price,[[102,109,101,105,1000],[100,111,98,108,1000]],"target1")
+        x=e["unfilled_observation"]
+        self.assertFalse(x["first_day_target_hit"])
+        self.assertTrue(x["horizon_target_hit"])
+        self.assertEqual(e["state"],"unfilled")
+
+    def test_incomplete_path_and_legacy_excluded_from_denominators(self):
+        e=replay(self.price,[[102,111,101,109,1000],None],"target1")
+        self.assertFalse(e["unfilled_observation"]["horizon_complete"])
+        self.assertIsNone(e["unfilled_observation"]["horizon_target_hit"])
+        from limit_depth_research import unfilled_summary
+        x=unfilled_summary([e,{"state":"unfilled"},{"state":"gap_below_stop"},
+                            {"state":"mark"},{"state":"ambiguous"},{"state":"missing"}])
+        self.assertEqual((x["unfilled"],x["known"],x["unavailable"],x["horizon_known"],x["horizon_missing"]),(2,1,1,0,1))
+        self.assertEqual((x["first_day_target_hits"],x["first_day_intraday_target_hits"],x["first_day_target_hit_pct"]),(1,1,100))
+        self.assertEqual((x["first_day_known_opportunities"],x["first_day_missed_target_opportunity_pct"]),(4,25))
+        self.assertEqual(x["horizon_known_opportunities"],3)
+        self.assertIsNone(x["horizon_target_hit_pct"])
+
+    def test_legacy_unfilled_review_is_not_rewritten(self):
+        old=review(frozen(),bars([[102,111,101,109,1000]]),DATES,1,DAY)
+        new=copy.deepcopy(old)
+        for r in old["rows"]:
+            for e in r["outcomes"].values():e.pop("unfilled_observation")
+        m=merge_review(old,new)
+        x=stats([(DAY,m["rows"][0])],"target1")["unfilled_diagnostics"]
+        self.assertEqual((x["unfilled"],x["known"],x["unavailable"]),(1,0,1))
+        self.assertIsNone(x["first_day_target_hit_pct"])
+        self.assertIsNone(x["first_day_missed_target_opportunity_pct"])
+
+    def test_targets_independent_and_grouped(self):
+        d=review(frozen(),bars([[112,115,111,114,1000]]),DATES,1,DAY)
+        g=grouped([d],DAY)["groups"][0]["cohorts"]["all"]
+        self.assertEqual(g["target1"]["unfilled_diagnostics"]["first_day_target_hits"],1)
+        self.assertEqual(g["target2"]["unfilled_diagnostics"]["first_day_target_hits"],0)
+        self.assertEqual(g["target1"]["filled"],0)
+        self.assertEqual(g["target1"]["opportunity_expectancy_pct"],0)
+        self.assertIsNone(g["target1"]["win_pct"])
+
 class EntryAdjustmentTests(unittest.TestCase):
     def source_with_shadow(self):
         s=source();r=s["results"][0];a=r["alternatives"][0]
