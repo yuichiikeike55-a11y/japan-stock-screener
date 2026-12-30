@@ -420,6 +420,24 @@ class V6VolumeCredit(unittest.TestCase):
             self.assertEqual(ev["missing_components"],["credit"])
             self.assertNotEqual(ev["entry_decision"],"eligible")
 
+    def test_binary_decision_and_explicit_blockers(self):
+        r,w,a=self.fixture()
+        old=evaluate_v5_strategies(r,a,w,15)
+        new=evaluate_v6_strategies(r,a,w,old)
+        for x in new["alternatives"]:
+            e=x["evaluation"]
+            self.assertEqual(e["entry_decision"],"skip")
+            self.assertEqual(e["decision_policy"],"binary_entry_v1")
+            self.assertIn("missing:credit",e["entry_blockers"])
+            self.assertIsNone(e["rank"])
+            self.assertIs(type(e["research_reference"]),bool)
+        c,d,n=self.credit_fixture(); credit,status=authorized_credit_scores(c,"2026-12-23",d,n)
+        other=evaluate_v6_strategies(r,a,w,old,credit["1234"])
+        for x in other["alternatives"]:
+            e=x["evaluation"]
+            self.assertIn(e["entry_decision"],("eligible","skip"))
+            self.assertEqual(bool(e["entry_blockers"]),e["entry_decision"]=="skip")
+
     def test_no_reuse_of_old_volume_and_valid_credit(self):
         r,w,a=self.fixture()
         c,d,n=self.credit_fixture()
