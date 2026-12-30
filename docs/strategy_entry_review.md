@@ -133,3 +133,9 @@ cancellation. Missing and ambiguous pairs remain excluded from both arms.
 Always show the existing all-pair and both-price-gates-passed splits, fill
 rates, stop rates, and net opportunity returns together. No live order or
 entry score changes; keep the existing sample gates and periodic review.
+
+Original decisions must be one of eligible, watch, or skip. Report
+`original_watch` separately from `original_eligible` and `original_skip`;
+the three groups partition the all-candidate cohort. Watch is not a buy,
+nor is it counted as skip. It may have a paper price but missing market or
+credit evidence. The additive bucket does not change any actual order gate.
