@@ -185,6 +185,7 @@ def freeze(s,day,recorded,sessions,mode,provenance):
             seen.add(st); selected=st==row['strategy']; prices=plan_data(p)
             if p.get('order') not in ('paper','skip') or (p['order']=='paper' and prices is None):
                 raise ValueError('unverified paper order')
+            if ev.get('entry_decision') not in ('eligible','watch','skip'):raise ValueError('unknown entry decision')
             if ev.get('entry_decision')=='eligible' and (p['order']!='paper' or ev.get('rank') not in ('S','A','B') or (ev.get('chart_breakdown') or {}).get('entry_confirmed') is not True):
                 raise ValueError('invalid eligible decision')
             if selected and (p!=row['plan'] or ev!=row['evaluation']): raise ValueError('selected row mismatch')
@@ -358,7 +359,9 @@ def grouped(reviews,as_of):
         for scope,st in [('selected_stock',None)]+[('independent_strategy',x) for x in STRATEGIES]:
             rows=[(d,r) for d,r in cohort if (r['selected'] if st is None else r['strategy']==st)]
             priced=[(d,r) for d,r in rows if r['price']]
-            buckets={'all':rows,'original_eligible':[(d,r) for d,r in rows if r['original_decision']=='eligible'], 'original_skip':[(d,r) for d,r in rows if r['original_decision']=='skip']}
+            if any(r.get('original_decision') not in ('eligible','watch','skip') for _,r in rows):raise ValueError('unknown frozen decision')
+            buckets={'all':rows,**{'original_'+decision:[(d,r) for d,r in rows if r['original_decision']==decision]
+                                  for decision in ('eligible','watch','skip')}}
             for label in ATR_BANDS: buckets['atr:'+label]=[(d,r) for d,r in priced if ratio_band(r['price']['atr_ratio'],(.5,.75,1,1.5000000001),ATR_BANDS)==label]
             for label in RR_BANDS: buckets['rr:'+label]=[(d,r) for d,r in priced if ratio_band(r['price']['rr1'],(1,1.5,2),RR_BANDS)==label]
             for k,v in VARIANTS.items():
