@@ -139,3 +139,43 @@ Original decisions must be one of eligible, watch, or skip. Report
 the three groups partition the all-candidate cohort. Watch is not a buy,
 nor is it counted as skip. It may have a paper price but missing market or
 credit evidence. The additive bucket does not change any actual order gate.
+
+## Binary v6 entry and market-regime limit-depth research
+
+Current v6 `entry_decision` is exactly eligible or skip (decision_policy
+binary_entry_v1). A complete, valid strategy/price/rank is still required.
+Incomplete otherwise promising cases are skip, with explicit entry_blockers;
+research_reference preserves their descriptive paper-only cohort and cannot
+grant a buy. Legacy watch is not a current action; existing historical review
+metadata and outcomes are preserved. Older v3-v5 comparison results retain
+their historical schema. In gate cohorts, original_watch remains historical;
+data_blocked_reference is a subset of original_skip, not a third action.
+
+Freeze two independent market-context bases before the strategy session open:
+domestic9 (validated same-base-date MA25/advance breadth, 9 pts) and combined15
+(only same-source fully verified market-internal + external, 15 pts). The
+combined thresholds remain 12/9/6/3; domestic uses the proportionally scaled
+integer thresholds 8/6/4/2. Labels strong/positive/neutral/weak/very_weak are
+research strata, not additional scores or order permissions. Legacy,
+unverified, partial, or unmatched observations are unknown, not neutral;
+do not reconstruct them using the day's later market outcomes or external
+data that was not in the pre-open plan. Combined cannot be derived from the
+domestic proxy when the overseas evidence is missing.
+
+On the most recent up to 20 signal sessions per strategy/horizon, compare
+frozen baseline, +0.10 ATR shallower, -0.10 and -0.20 ATR deeper limits on
+equal paired opportunities within each regime, separately for 1/3/5 sessions,
+two targets, selected stock vs independent strategy, all research pairs,
+both price gates passed, and both price gates passed + original buy-eligible.
+Keep unknown-date counts, original no-buy counts, paired coverage/missing/
+ambiguous, fills, wins, stop rates and net opportunity return after the
+predeclared hypothetical 0.10% cost. No price backfill, optimistic fill, or
+trend/score changes. Empty regime strata have no evidence.
+
+Primary comparison: 3-session target1, both-price-gates-passed research
+scope, at least 30 known pairs across 5 signal sessions and 10 resolved fills
+per arm. Retain baseline unless the net opportunity delta is at least 0.05
+percentage points, stop-rate increase <=5 pp and fill-rate decrease <=10 pp.
+A qualifying best alternative is only candidate_for_forward_validation,
+not a proven optimum or live order; complete a separate prospective
+validation before any adjustment. Unknown regimes are never candidates.
