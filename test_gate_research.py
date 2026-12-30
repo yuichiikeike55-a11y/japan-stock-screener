@@ -110,6 +110,77 @@ class ExcursionTests(unittest.TestCase):
         self.assertEqual((x["resolved"],x["known"],x["exact"],x["bounded"],x["unavailable"]),(3,2,1,1,1))
         self.assertEqual((x["mean_mfe_pct_min"],x["mean_mfe_pct_max"]),(5,8.5))
 
+class PostTargetTests(unittest.TestCase):
+    def setUp(self):
+        self.price=frozen()["rows"][0]["price"]
+
+    def test_same_day_high_excluded_and_negative_later_path(self):
+        event=replay(self.price,[[100,125,98,112,1000],[107,109,96,105,1000]],"target1")
+        x=event["post_target"]
+        self.assertEqual(event["state"],"target")
+        self.assertEqual(x["status"],"observed")
+        self.assertEqual(x["later_sessions"],1)
+        self.assertEqual(x["later_high_vs_exit_pct"],-.9091)
+        self.assertEqual(x["later_low_vs_exit_pct"],-12.7273)
+        self.assertEqual(x["horizon_close_vs_exit_pct"],-4.5455)
+        self.assertFalse(x["target2_later_hit"])
+
+    def test_later_target2_reached_not_realized_return(self):
+        x=replay(self.price,[[100,111,98,108,1000],[111,121,105,117,1000]],"target1")["post_target"]
+        self.assertTrue(x["target2_later_hit"])
+        self.assertEqual(x["later_high_vs_exit_pct"],10)
+        self.assertEqual(x["horizon_close_vs_exit_pct"],6.3636)
+
+    def test_gap_exit_already_beyond_target2_not_later_hit(self):
+        e=replay(self.price,[[100,105,97,104,1000],[125,130,123,128,1000],[130,135,120,125,1000]],"target1")
+        self.assertEqual(e["exit"],125)
+        x=e["post_target"]
+        self.assertTrue(x["target2_already_at_exit"])
+        self.assertIsNone(x["target2_later_hit"])
+        self.assertEqual(x["later_high_vs_exit_pct"],8)
+
+    def test_target2_exit_has_no_target2_followup_indicator(self):
+        x=replay(self.price,[[100,123,98,119,1000],[121,125,115,120,1000]],"target2")["post_target"]
+        self.assertEqual(x["status"],"observed")
+        self.assertIsNone(x["target2_already_at_exit"])
+        self.assertIsNone(x["target2_later_hit"])
+
+    def test_no_tail_or_missing_tail_is_not_a_negative_result(self):
+        a=replay(self.price,[[100,115,98,112,1000]],"target1")
+        b=replay(self.price,[[100,115,98,112,1000],None,[110,130,103,123,1000]],"target1")
+        for e,status in ((a,"no_later_session"),(b,"missing_later_bar")):
+            self.assertEqual(e["state"],"target")
+            self.assertEqual(e["post_target"]["status"],status)
+            self.assertIsNone(e["post_target"]["target2_later_hit"])
+            self.assertIsNone(e["post_target"]["later_high_vs_exit_pct"])
+        x=post_target_summary([a,b])
+        self.assertEqual((x["target_exits"],x["observed"],x["no_later_session"],x["missing_later_bar"]),(2,0,1,1))
+        self.assertIsNone(x["target2_later_hit_pct"])
+        self.assertIsNone(x["mean_later_high_vs_exit_pct"])
+
+    def test_non_target_events_excluded_and_legacy_unavailable(self):
+        events=[replay(self.price,[[100,115,98,112,1000],[112,125,107,121,1000]],"target1"),
+                {"state":"target"},{"state":"stop"},{"state":"ambiguous"},{"state":"unfilled"}]
+        x=post_target_summary(events)
+        self.assertEqual((x["target_exits"],x["observed"],x["unavailable"],x["target2_later_known"],x["target2_later_hits"]),(2,1,1,1,1))
+        self.assertEqual(x["target2_later_hit_pct"],100)
+
+    def test_preserve_legacy_and_incomplete_followup(self):
+        history=bars([[100,115,98,112,1000],[112,125,107,121,1000],[120,124,119,121,1000]])
+        old=review(frozen(),history,DATES,3,DATES[3]);new=copy.deepcopy(old)
+        for r in old["rows"]:
+            for e in r["outcomes"].values():e.pop("post_target",None)
+        m=merge_review(old,new)
+        x=stats([(DAY,m["rows"][0])],"target1")["post_target"]
+        self.assertEqual((x["target_exits"],x["observed"],x["unavailable"]),(1,0,1))
+
+    def test_group_and_paired_report_include_followup(self):
+        d=review(frozen(),bars([[100,115,98,112,1000],[112,125,107,121,1000],[120,124,119,121,1000]]),DATES,3,DATES[3])
+        g=next(x for x in grouped([d],DATES[3])["groups"] if x["horizon"]==3 and x["scope"]=="selected_stock")
+        self.assertEqual(g["cohorts"]["all"]["target1"]["post_target"]["target2_later_hits"],1)
+        self.assertIn("post_target",g["limit_depth"]["all_research_pairs"]["shallower_010"]["target1"]["baseline"])
+        self.assertIn("post_target",g["entry_adjustment"]["strategy_entry"]["price_gate"]["target1"]["baseline"])
+
 class EntryAdjustmentTests(unittest.TestCase):
     def source_with_shadow(self):
         s=source();r=s["results"][0];a=r["alternatives"][0]
