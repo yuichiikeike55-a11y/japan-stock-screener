@@ -34,6 +34,16 @@ class GateTests(unittest.TestCase):
         s=source();s['results'][0]['plan'].pop('entry_anchor');self.assertIsNone(frozen(s)['rows'][0]['price'])
     def test_gate_counterfactual_only(self):
         x=frozen()['rows'][0];self.assertFalse(gate_pass(x['price'],VARIANTS['baseline']));self.assertTrue(gate_pass(x['price'],VARIANTS['atr_050']));self.assertEqual(x['original_decision'],'skip')
+    def test_watch_is_a_separate_original_decision_cohort(self):
+        f=frozen(); f['rows'][0]['original_decision']='watch'
+        d=review(f,bars([[102,111,101,109,1000]]),DATES,1,DAY)
+        g=grouped([d],DAY)['groups'][0]['cohorts']
+        self.assertEqual(g['all']['target1']['candidates'],1)
+        self.assertEqual(g['original_watch']['target1']['candidates'],1)
+        self.assertEqual(g['original_skip']['target1']['candidates'],0)
+        self.assertEqual(g['original_eligible']['target1']['candidates'],0)
+        self.assertEqual(g['original_watch']['target1']['unfilled_diagnostics']['first_day_target_hits'],1)
+
     def test_unmatured(self): self.assertIsNone(review(frozen(),{},DATES,3,DAY))
     def test_unfilled(self): self.assertEqual(replay(frozen()['rows'][0]['price'],[[102,108,101,105,1000]],'target1')['state'],'unfilled')
     def test_gap_cancel(self): self.assertEqual(replay(frozen()['rows'][0]['price'],[[94,110,90,108,1000]],'target1')['state'],'gap_below_stop')
