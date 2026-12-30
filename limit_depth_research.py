@@ -48,6 +48,43 @@ def excursion_summary(events):
                 **{"mean_"+k:round(statistics.mean(x[k] for x in known),4) if known else None
                    for k in fields})
 
+def post_target_summary(events):
+    """Descriptive later-session price paths, never hypothetical exit returns.
+    Legacy events and incomplete tails stay unknown. Same-day moves excluded.
+    """
+    target_exits=[e for e in events if e.get("state")=="target"]
+    fields=("later_high_vs_exit_pct","later_low_vs_exit_pct","horizon_close_vs_exit_pct")
+    observed=[]; no_later=missing=already=0
+    for e in target_exits:
+        v=e.get("post_target")
+        if not isinstance(v,dict) or v.get("method")!="later_session_price_path_v1":continue
+        days=v.get("later_sessions"); status=v.get("status")
+        t2=v.get("target2_already_at_exit"); hit=v.get("target2_later_hit")
+        if (type(days) is not int or days<0 or
+                (t2 is not None and type(t2) is not bool) or
+                (hit is not None and type(hit) is not bool)):continue
+        vals=[v.get(k) for k in fields]
+        if status=="observed" and days>0 and all(type(x) in (int,float) and math.isfinite(x) for x in vals):
+            high,low,close=vals
+            if not -100<=low<=close<=high or (type(hit) is bool)!=(t2 is False):continue
+            observed.append(v)
+        elif status=="no_later_session" and days==0 and all(x is None for x in vals) and hit is None:
+            no_later+=1
+        elif status=="missing_later_bar" and days>0 and all(x is None for x in vals) and hit is None:
+            missing+=1
+        else:continue
+        already+=t2 is True
+    known_hits=[v["target2_later_hit"] for v in observed if type(v["target2_later_hit"]) is bool]
+    def mean(xs):return round(statistics.mean(xs),4) if xs else None
+    return dict(method="later_session_price_path_v1",target_exits=len(target_exits),
+        observed=len(observed),no_later_session=no_later,missing_later_bar=missing,
+        unavailable=len(target_exits)-len(observed)-no_later-missing,
+        mean_later_sessions=mean([v["later_sessions"] for v in observed]),
+        target2_already_at_exit=already,target2_later_known=len(known_hits),
+        target2_later_hits=sum(known_hits),
+        target2_later_hit_pct=round(100*sum(known_hits)/len(known_hits),2) if known_hits else None,
+        **{"mean_"+k:mean([v[k] for v in observed]) for k in fields})
+
 def paired(rows,target,name,require_gate=False):
     """Equal opportunity denominator, only pairs known on both sides."""
     def mean(xs): return round(statistics.mean(xs),4) if xs else None
@@ -72,7 +109,7 @@ def paired(rows,target,name,require_gate=False):
             win_pct=round(100*sum(e["return_pct"]>0 for e in filled)/len(filled),2) if filled else None,
             mean_filled_pct=mean([e["return_pct"] for e in filled]),
             opportunity_pct=mean(opp),opportunity_after_hypothetical_010pct_cost=mean(net),
-            excursions=excursion_summary(filled))
+            excursions=excursion_summary(filled),post_target=post_target_summary(filled))
     baseline,alternative=side(1),side(2)
     n=len(pairs); days=len({x[0] for x in pairs})
     return dict(candidate_pairs=eligible,paired=n,missing_pairs=missing,ambiguous_pairs=ambiguous,paired_sessions=days,

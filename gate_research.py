@@ -6,7 +6,7 @@ from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from limit_depth_research import variants as limit_variants, aggregate as limit_aggregate, excursion_summary
+from limit_depth_research import variants as limit_variants, aggregate as limit_aggregate, excursion_summary, post_target_summary
 
 MODEL='frozen_order_gate_research_v1'
 SOURCE='strategy_volume_credit_v6'
@@ -147,7 +147,7 @@ def shadow_comparison(rows,name,target,scope):
                     win_pct=pct(sum(e["return_pct"]>0 for e in filled),len(filled)),
                     opportunity_pct=round(statistics.mean(raw),4) if raw else None,
                     net_opportunity_pct=round(statistics.mean(net),4) if net else None,
-                    excursions=excursion_summary(filled))
+                    excursions=excursion_summary(filled),post_target=post_target_summary(filled))
     a,b=side(1),side(2);n=len(paired);days=len(set(p[0] for p in paired));pol=ADJUSTMENT_POLICY
     delta=round(b["net_opportunity_pct"]-a["net_opportunity_pct"],4) if n else None
     ready=n>=pol["minimum_paired"] and days>=pol["minimum_sessions"] and min(a["fills"],b["fills"])>=pol["minimum_fills_each"]
@@ -220,10 +220,28 @@ def replay(p,series,target):
     def done(state,px,i):
         known(px)
         def pct(x): return round(100*(x/entry-1),4)
-        return dict(state=state,entry=entry,exit=px,day=i,return_pct=pct(px),r_multiple=round((px-entry)/(b-s),4),
+        event=dict(state=state,entry=entry,exit=px,day=i,return_pct=pct(px),r_multiple=round((px-entry)/(b-s),4),
             excursion=dict(method="daily_ohlc_holding_bounds_v1",
                 mfe_pct_min=pct(best),mfe_pct_max=pct(possible_best),
                 mae_pct_min=pct(possible_worst),mae_pct_max=pct(worst)))
+        if state=="target":
+            # Only complete sessions strictly AFTER the simulated exit day.
+            # The exit bar's high/low may precede exit; never infer chronology.
+            tail=series[i:]
+            already=(px>=p["target2"]) if target=="target1" else None
+            follow=dict(method="later_session_price_path_v1",later_sessions=len(tail),
+                        status="no_later_session" if not tail else "missing_later_bar",
+                        target2_already_at_exit=already,target2_later_hit=None,
+                        later_high_vs_exit_pct=None,later_low_vs_exit_pct=None,
+                        horizon_close_vs_exit_pct=None)
+            if tail and all(good_bar(v) for v in tail):
+                high=max(v[1] for v in tail); low=min(v[2] for v in tail)
+                def from_exit(v):return round(100*(v/px-1),4)
+                follow.update(status="observed",later_high_vs_exit_pct=from_exit(high),
+                    later_low_vs_exit_pct=from_exit(low),horizon_close_vs_exit_pct=from_exit(tail[-1][3]),
+                    target2_later_hit=(high>=p["target2"]) if already is False else None)
+            event["post_target"]=follow
+        return event
     for i,v in enumerate(series,1):
         if not good_bar(v): return dict(state='missing',entry=entry)
         o,h,l,c,_=v
@@ -312,7 +330,8 @@ def stats(rows,t):
         fill_pct=pct(filled,assessed),win_pct=pct(winners,n),stop_pct=pct(counts['stop'],n),expectancy_pct=mean(returns),mean_r=mean([e['r_multiple'] for _,_,e in done]),worst_return_pct=min(returns) if returns else None,
         opportunity_expectancy_pct=mean(returns+[0]*(counts['unfilled']+counts['gap_below_stop'])),ambiguous_win_bounds_pct=[pct(winners,n+counts['ambiguous']),pct(winners+counts['ambiguous'],n+counts['ambiguous'])] if n+counts['ambiguous'] else None,
         stopped_recovery_known=len(known),stopped_recovery_pct=pct(sum(known),len(known)),later_target_known=len(later),later_target_pct=pct(sum(later),len(later)),forward_mean_pct=mean([r['forward_pct'] for _,r in rows if r['forward_pct'] is not None]),
-        comparison_ready=n>=30 and ds>=5,excursions=excursion_summary([e for _,_,e in done]))
+        comparison_ready=n>=30 and ds>=5,excursions=excursion_summary([e for _,_,e in done]),
+        post_target=post_target_summary([e for _,_,e in done]))
 
 def grouped(reviews,as_of):
     report=[]; seen=set()

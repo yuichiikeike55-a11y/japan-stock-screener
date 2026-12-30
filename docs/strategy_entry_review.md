@@ -76,3 +76,27 @@ not rewrite it or weaken the validator for CI. Run the complete regression and
 research suites with dependency installation in the public read-only PR
 workflow; no market data, private portfolio files, or generated output is
 uploaded. Production source pin and daily private caller remain unchanged.
+
+
+## After-target price-path diagnostics (paper only)
+
+For a resolved simulated target exit, observe only the complete sessions
+strictly following its exit date, through the original 1/3/5-session horizon.
+The exit day's high/low is deliberately excluded, including gap-at-open
+exits, for consistent comparison. Report the subsequent high, low, and
+horizon close as signed percentage changes relative to the executed exit
+price; a later high can be below the exit. Report the number of later
+sessions, because early exits have longer observation windows. For target 1,
+count subsequent target-2 touches only if target 2 was not already reached at
+the simulated exit. A touch is descriptive price evidence, not proof that
+holding to target 2 instead would have yielded that profit (e.g., a stop may
+have been hit first). Target-2 exits have no further target-touch indicator.
+
+Aggregate separately for each pre-existing cohort, horizon, target, and
+paired arm. Count observed complete tails, no later session, missing later
+bars, and unavailable legacy records; never interpret missing as zero or
+include a one-day horizon target exit in the observed-tail denominator.
+Preserve previously resolved events byte-for-byte at the event level; do not
+reconstruct historical diagnostics. Do not modify target prices, stop prices,
+scoring, ranking, or execution. No statistics-based changes before adequate
+independent forward observations and a separate decision.
