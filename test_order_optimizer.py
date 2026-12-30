@@ -666,5 +666,59 @@ class RoleReversalResearch(unittest.TestCase):
             self.assertFalse(tr["evaluation"]["official_publication_allowed"])
 
 
+class StrategyEntryResearch(unittest.TestCase):
+    @staticmethod
+    def fixture():
+        r,w,a=RoleReversalResearch.fixture()
+        m=r["metrics"]
+        m.update(ma25=2011,high52_gap_pct=-4,avg_turnover_5d=2e9,
+                 volume_ratio_20d=1.5,ma5_gap_pct=.2,ma25_gap_pct=.5,
+                 volume_ratio_prev=1.4,volume=2e6,rsi14=52,ma25_direction="up",
+                 ma75=1900,previous_close=w[-2][3],high=w[-1][1],
+                 touched_ma25=True,recovered_ma25=True)
+        return r,w,a
+
+    def test_observed_low_above_basis_within_extension(self):
+        r,w,a=self.fixture()
+        base=plan_v3(r,a,w);q=plan_strategy_entry_trial(r,a,w)
+        e=q["strategy_entry"]["evidence"]
+        self.assertTrue(e)
+        self.assertTrue(all(x["entry_anchor"]==w[x["bar_index"]][2]
+                            and base["basis"]<x["entry_price"]<r["metrics"]["close"]
+                            and x["extension_atr"]<=.25 for x in e))
+        self.assertGreaterEqual(q["candidate_count"],base["candidate_count"])
+        self.assertGreaterEqual(q["eligible_count"],base["eligible_count"])
+        self.assertEqual(plan_v3(r,a,w),base)
+
+    def test_wide_and_narrow_are_separate(self):
+        r,w,a=self.fixture()
+        r["metrics"]["ma25"]=2009
+        narrow=plan_strategy_entry_trial(r,a,w)["strategy_entry"]
+        wide=plan_strategy_entry_wide_trial(r,a,w)["strategy_entry_wide"]
+        self.assertEqual(narrow["evidence"],[])
+        self.assertTrue(wide["evidence"])
+        self.assertTrue(all(x["extension_atr"]<=.60 for x in wide["evidence"]))
+
+    def test_no_matching_screen_or_missing_bars(self):
+        r,w,a=self.fixture();r["metrics"]["avg_turnover_5d"]=1
+        self.assertEqual(plan_strategy_entry_trial(r,a,w)["strategy_entry"]["evidence"],[])
+        q=plan_strategy_entry_trial(r,a,w[:-1])
+        self.assertEqual(q["strategy_entry"]["status"],"not_evaluated")
+        self.assertEqual(q["order"],"skip")
+
+    def test_shadow_independent_and_no_production(self):
+        r,w,a=self.fixture()
+        v5=evaluate_v5_strategies(r,a,w,market_score=7.5)
+        result=evaluate_v6_strategies(r,a,w,v5)
+        self.assertEqual(result["plan"],next(z["plan"] for z in result["alternatives"] if z["strategy"]==result["strategy"]))
+        for key in ("strategy_entry_research","strategy_entry_wide_research","role_reversal_research"):
+            q=result[key]
+            self.assertFalse(q["official_publication_allowed"])
+            self.assertEqual(len(q["alternatives"]),len(result["alternatives"]))
+            for z in q["alternatives"]:
+                self.assertFalse(z["official_publication_allowed"])
+                self.assertEqual(z["evaluation"]["components"]["market"],5)
+
+
 if __name__=="__main__":
     unittest.main()
