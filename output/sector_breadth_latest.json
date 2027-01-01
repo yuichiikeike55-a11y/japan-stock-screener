@@ -1,6 +1,6 @@
 {
   "base_date": "2026-12-30",
-  "generated_at": "2026-12-31T02:26:26.864763+00:00",
+  "generated_at": "2027-01-01T02:38:06.253490+00:00",
   "method": "prime_sector17_equal_weight",
   "publication_status": "reference",
   "official_publication_allowed": false,
@@ -117,9 +117,9 @@
       "valid_count": 107,
       "coverage_pct": 100.0,
       "status": "reference",
-      "equal_weight_return_1d_pct": -0.5937,
-      "advancing_pct": 24.3,
-      "above_ma25_pct": 88.79,
+      "equal_weight_return_1d_pct": -0.5479,
+      "advancing_pct": 25.23,
+      "above_ma25_pct": 89.72,
       "ma25_rising_pct": 91.59,
       "volume_increasing_pct": 40.19,
       "sector": "機械",
@@ -143,9 +143,9 @@
       "divergence": true
     },
     {
-      "universe_count": 332,
+      "universe_count": 334,
       "valid_count": 332,
-      "coverage_pct": 100.0,
+      "coverage_pct": 99.4,
       "status": "reference",
       "equal_weight_return_1d_pct": 0.4328,
       "advancing_pct": 60.24,
@@ -247,9 +247,9 @@
       "divergence": true
     },
     {
-      "universe_count": 46,
+      "universe_count": 47,
       "valid_count": 46,
-      "coverage_pct": 100.0,
+      "coverage_pct": 97.87,
       "status": "reference",
       "equal_weight_return_1d_pct": -0.2152,
       "advancing_pct": 36.96,

@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-31T02:26:26.877089+00:00",
+  "generated_at": "2027-01-01T02:38:06.267034+00:00",
   "base_date": "2026-12-30",
   "strategy_count": 4,
   "unique_stock_count": 16,
@@ -133,9 +133,9 @@
         "market_condition": "positive",
         "market_internal_score": 7,
         "market_internal": {
-          "above_ma25_ratio": 77.14,
+          "above_ma25_ratio": 77.21,
           "ma25_up_ratio": 73.72,
-          "advancing_ratio": 48.48,
+          "advancing_ratio": 48.55,
           "sample_count": 1518,
           "valid_counts": {
             "above_ma25": 1518,
@@ -366,9 +366,9 @@
         "market_condition": "positive",
         "market_internal_score": 7,
         "market_internal": {
-          "above_ma25_ratio": 77.14,
+          "above_ma25_ratio": 77.21,
           "ma25_up_ratio": 73.72,
-          "advancing_ratio": 48.48,
+          "advancing_ratio": 48.55,
           "sample_count": 1518,
           "valid_counts": {
             "above_ma25": 1518,
@@ -599,9 +599,9 @@
         "market_condition": "positive",
         "market_internal_score": 7,
         "market_internal": {
-          "above_ma25_ratio": 77.14,
+          "above_ma25_ratio": 77.21,
           "ma25_up_ratio": 73.72,
-          "advancing_ratio": 48.48,
+          "advancing_ratio": 48.55,
           "sample_count": 1518,
           "valid_counts": {
             "above_ma25": 1518,
@@ -832,9 +832,9 @@
         "market_condition": "positive",
         "market_internal_score": 7,
         "market_internal": {
-          "above_ma25_ratio": 77.14,
+          "above_ma25_ratio": 77.21,
           "ma25_up_ratio": 73.72,
-          "advancing_ratio": 48.48,
+          "advancing_ratio": 48.55,
           "sample_count": 1518,
           "valid_counts": {
             "above_ma25": 1518,
@@ -1065,9 +1065,9 @@
         "market_condition": "positive",
         "market_internal_score": 7,
         "market_internal": {
-          "above_ma25_ratio": 77.14,
+          "above_ma25_ratio": 77.21,
           "ma25_up_ratio": 73.72,
-          "advancing_ratio": 48.48,
+          "advancing_ratio": 48.55,
           "sample_count": 1518,
           "valid_counts": {
             "above_ma25": 1518,
@@ -1298,9 +1298,9 @@
         "market_condition": "positive",
         "market_internal_score": 7,
         "market_internal": {
-          "above_ma25_ratio": 77.14,
+          "above_ma25_ratio": 77.21,
           "ma25_up_ratio": 73.72,
-          "advancing_ratio": 48.48,
+          "advancing_ratio": 48.55,
           "sample_count": 1518,
           "valid_counts": {
             "above_ma25": 1518,
@@ -1533,9 +1533,9 @@
         "market_condition": "positive",
         "market_internal_score": 7,
         "market_internal": {
-          "above_ma25_ratio": 77.14,
+          "above_ma25_ratio": 77.21,
           "ma25_up_ratio": 73.72,
-          "advancing_ratio": 48.48,
+          "advancing_ratio": 48.55,
           "sample_count": 1518,
           "valid_counts": {
             "above_ma25": 1518,
@@ -1764,9 +1764,9 @@
         "market_condition": "positive",
         "market_internal_score": 7,
         "market_internal": {
-          "above_ma25_ratio": 77.14,
+          "above_ma25_ratio": 77.21,
           "ma25_up_ratio": 73.72,
-          "advancing_ratio": 48.48,
+          "advancing_ratio": 48.55,
           "sample_count": 1518,
           "valid_counts": {
             "above_ma25": 1518,
@@ -1997,9 +1997,9 @@
         "market_condition": "positive",
         "market_internal_score": 7,
         "market_internal": {
-          "above_ma25_ratio": 77.14,
+          "above_ma25_ratio": 77.21,
           "ma25_up_ratio": 73.72,
-          "advancing_ratio": 48.48,
+          "advancing_ratio": 48.55,
           "sample_count": 1518,
           "valid_counts": {
             "above_ma25": 1518,
@@ -2230,9 +2230,9 @@
         "market_condition": "positive",
         "market_internal_score": 7,
         "market_internal": {
-          "above_ma25_ratio": 77.14,
+          "above_ma25_ratio": 77.21,
           "ma25_up_ratio": 73.72,
-          "advancing_ratio": 48.48,
+          "advancing_ratio": 48.55,
           "sample_count": 1518,
           "valid_counts": {
             "above_ma25": 1518,
@@ -2463,9 +2463,9 @@
         "market_condition": "positive",
         "market_internal_score": 7,
         "market_internal": {
-          "above_ma25_ratio": 77.14,
+          "above_ma25_ratio": 77.21,
           "ma25_up_ratio": 73.72,
-          "advancing_ratio": 48.48,
+          "advancing_ratio": 48.55,
           "sample_count": 1518,
           "valid_counts": {
             "above_ma25": 1518,
@@ -2748,9 +2748,9 @@
         "market_condition": "positive",
         "market_internal_score": 7,
         "market_internal": {
-          "above_ma25_ratio": 77.14,
+          "above_ma25_ratio": 77.21,
           "ma25_up_ratio": 73.72,
-          "advancing_ratio": 48.48,
+          "advancing_ratio": 48.55,
           "sample_count": 1518,
           "valid_counts": {
             "above_ma25": 1518,
@@ -3037,9 +3037,9 @@
         "market_condition": "positive",
         "market_internal_score": 7,
         "market_internal": {
-          "above_ma25_ratio": 77.14,
+          "above_ma25_ratio": 77.21,
           "ma25_up_ratio": 73.72,
-          "advancing_ratio": 48.48,
+          "advancing_ratio": 48.55,
           "sample_count": 1518,
           "valid_counts": {
             "above_ma25": 1518,
@@ -3272,9 +3272,9 @@
         "market_condition": "positive",
         "market_internal_score": 7,
         "market_internal": {
-          "above_ma25_ratio": 77.14,
+          "above_ma25_ratio": 77.21,
           "ma25_up_ratio": 73.72,
-          "advancing_ratio": 48.48,
+          "advancing_ratio": 48.55,
           "sample_count": 1518,
           "valid_counts": {
             "above_ma25": 1518,
@@ -3507,9 +3507,9 @@
         "market_condition": "positive",
         "market_internal_score": 7,
         "market_internal": {
-          "above_ma25_ratio": 77.14,
+          "above_ma25_ratio": 77.21,
           "ma25_up_ratio": 73.72,
-          "advancing_ratio": 48.48,
+          "advancing_ratio": 48.55,
           "sample_count": 1518,
           "valid_counts": {
             "above_ma25": 1518,
@@ -3734,9 +3734,9 @@
         "market_condition": "positive",
         "market_internal_score": 7,
         "market_internal": {
-          "above_ma25_ratio": 77.14,
+          "above_ma25_ratio": 77.21,
           "ma25_up_ratio": 73.72,
-          "advancing_ratio": 48.48,
+          "advancing_ratio": 48.55,
           "sample_count": 1518,
           "valid_counts": {
             "above_ma25": 1518,
